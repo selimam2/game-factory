@@ -1,0 +1,15 @@
+{
+  "name": "game-factory",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agentic software factory for mobile games: idea in, playable monetized game out.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.js"
+  },
+  "dependencies": {
+    "playwright-core": "^1.57.0"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,32 @@
+# Mobile game project (built by Game Factory)
+
+A free-to-play mobile game: HTML5 canvas, packaged for Android/iOS with Capacitor.
+It earns money from ads, plus one **$0.99 "Remove Ads"** in-app purchase.
+
+## Layout
+- `www/` is the whole game: plain HTML/CSS/JS, **no build step, no npm packages at runtime, no CDN scripts**. Must work offline.
+  - `www/src/game.js`: the game (scenes, gameplay, UI). Split it into more files under `www/src/` when it grows, and add the `<script>` tags to `www/index.html` in dependency order.
+  - `www/src/engine.js`: canvas/loop/input/audio/storage helpers (`window.Engine`). Extend it if needed; keep its API working.
+  - `www/src/monetization.js`: ads + purchase (`window.Monetization`). **Do not modify.** Only `monetization.config.js` may be tuned.
+  - Assets: draw with canvas/vector shapes or put small files in `www/assets/`. No copyrighted or third-party art, music or names.
+- `docs/design.md`: the game design (source of truth). `docs/features/*.md`: feature specs.
+- `capacitor.config.json` / `package.json`: native packaging only.
+
+## Hard contracts (an automated playtest checks these)
+1. **Portrait phone first** (tested at 390×844, touch). Everything playable by thumb: taps, swipes, holds. No hover, no keyboard required. Tap targets ≥ 44px. Respect `env(safe-area-inset-*)`.
+2. The game never scrolls or overflows horizontally. No console errors.
+3. `window.__factory.getState()` returns a small JSON snapshot that includes at least `scene` (`'menu' | 'play' | 'gameover' | ...`) and `score`. It must change while playing.
+4. Monetization:
+   - The menu screen and the game-over screen both call `Monetization.mountStoreButtons(el)`, which renders `[data-remove-ads]` and `[data-restore-purchases]`.
+   - Call `Monetization.onGameOver()` exactly once per game over, and wait for its promise before showing the game-over UI (an interstitial may be showing).
+   - Banner: `Monetization.showBanner()` on menus and game over. `Monetization.hideBanner()` during active gameplay unless the design says otherwise. Keep the bottom `var(--mz-banner-h)` px free of controls and important HUD.
+   - Never show ads, or pressure players to buy, during active gameplay. Never interrupt a run.
+   - Once "Remove Ads" is bought, no banner and no interstitial ever appear again (the module enforces this; don't work around it).
+5. Starting a run from the menu takes one tap on a button with the `data-play` attribute.
+6. Accounts: `www/src/accounts.js` (`window.Accounts`) is shared infrastructure. **Do not modify it** or `accounts.config.js`. Purchases are claims owned by an account (temp until the player registers; many phones per account). The menu calls `Monetization.mountAccountButton(el)`. Never gate gameplay behind registration.
+
+## Quality bar
+Juicy and readable on a small screen: clear goal in 3 seconds, instant restart, increasing difficulty, a persistent best score (`Engine.storage`), sound via `Engine.audio.beep` (muted until first touch), short haptics via `Engine.vibrate`. A run lasts 30 s to 3 min. Steady 60 fps: avoid allocations in hot loops.
+
+## Previewing
+Open `www/index.html` through any static server. Add `?factory_test=1` to auto-approve the simulated purchase and skip ad delays.

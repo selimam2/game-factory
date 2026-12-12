@@ -1,0 +1,6 @@
+node_modules/
+.factory/
+android/
+ios/
+*.apk
+*.aab

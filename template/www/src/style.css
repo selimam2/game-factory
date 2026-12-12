@@ -1,0 +1,24 @@
+:root { --mz-banner-h: 0px; --accent: #4dd2ff; }
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #14141f; color: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  touch-action: none; user-select: none; -webkit-user-select: none; overscroll-behavior: none; }
+#game { position: fixed; inset: 0; display: block; }
+#ui { position: fixed; left: 0; right: 0; top: env(safe-area-inset-top); bottom: calc(var(--mz-banner-h) + env(safe-area-inset-bottom));
+  display: flex; align-items: center; justify-content: center; pointer-events: none; }
+#ui:empty { display: none; }
+.panel { pointer-events: auto; text-align: center; padding: 24px; width: min(360px, 90vw); }
+.panel h1 { font-size: 40px; margin: 0 0 8px; letter-spacing: -0.5px; }
+.panel h2 { font-size: 30px; margin: 0 0 4px; }
+.panel p { color: #b9b9cc; margin: 0 0 18px; }
+.panel .score { font-size: 64px; font-weight: 800; color: #fff; margin: 0; }
+.panel button { display: block; width: 100%; min-height: 48px; margin: 10px 0 0; border: 0; border-radius: 14px;
+  background: #2a2a3d; color: #fff; font: 600 17px system-ui, sans-serif; }
+.panel button.big { background: var(--accent); color: #0b0b14; font-size: 20px; min-height: 58px; }
+.panel button:active { transform: scale(0.98); }
+.mz-store { margin-top: 18px; }
+.mz-store button { background: transparent; border: 1.5px solid #3a3a55; min-height: 44px; font-size: 15px; }
+.mz-store .mz-btn-remove-ads { color: #ffd166; border-color: #ffd16666; }
+.mz-store .mz-btn-remove-ads:disabled { color: #7bd88f; border-color: #7bd88f55; }
+.mz-store .mz-btn-restore { color: #9a9ab0; border: 0; min-height: 36px; font-size: 13px; }
+.mz-store .acct-btn { color: #9a9ab0; border: 0; min-height: 36px; font-size: 13px; text-decoration: underline; }

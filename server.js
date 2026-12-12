@@ -12,7 +12,7 @@ const config = { port: 4321, model: null, concurrency: 2, maxQaRounds: 3, autoMe
   ...(existsSync(join(ROOT, 'config.json')) ? JSON.parse(readFileSync(join(ROOT, 'config.json'), 'utf8')) : {}) };
 const PORT = Number(process.env.PORT || config.port);
 
-const factory = createFactory({ root: ROOT, port: PORT, config });
+const factory = createFactory({ root: ROOT, code: CODE, port: PORT, config });
 const accounts = createDevAccounts(join(factory.dirs.DATA, 'accounts.json'));
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css', '.json': 'application/json',

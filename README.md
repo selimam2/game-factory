@@ -32,7 +32,10 @@ Claude Code account.
   5. New games auto-merge to `main` when green; otherwise they wait for you.
 - **Feature**: same pipeline on a branch of an existing game. You play the branch in the dashboard's phone preview,
   then **Accept** (merge), **Request changes** (sends your notes back through build + QA) or **Reject**.
-- **Package Android**: `npm install` + `npx cap add/sync android` in the game. It also builds a debug APK if the Android SDK is installed (Android Studio).
+- **Package Android**: `npm install` + `npx cap add/sync android` + `gradlew assembleDebug` produces
+  `games/<slug>/android/app/build/outputs/apk/debug/app-debug.apk`. It needs the Android SDK (`ANDROID_HOME`) and JDK 17–21.
+  The JDK is taken from `javaHome` in config.json, else a `jdk*` folder next to the SDK, else `JAVA_HOME`.
+  Install it on a phone: enable USB debugging, then `adb install -r app-debug.apk`.
 
 ## Money
 - `template/www/src/monetization.js`: banner on menus, frequency-capped interstitials on game over, and a $0.99 non-consumable
@@ -45,7 +48,8 @@ Claude Code account.
 
 ## Config (`config.json`, optional)
 ```json
-{ "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true }
+{ "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true,
+  "androidHome": null, "javaHome": null, "gradleHome": null }
 ```
 `model` is passed to `claude --model` (null = your default). Agents may only read/write files in their worktree
 and run `node --check`, `ls` and read-only git (see `lib/claude.js`).

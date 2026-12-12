@@ -75,6 +75,13 @@ try {
   assert.equal(imp.slug, 'template'); ok('import an existing game');
   const st = await (await fetch(base + '/api/state')).json();
   assert.ok(st.games.template); ok('state API');
+  const choose = provider => fetch(base + '/api/settings/provider', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({provider})});
+  assert.equal(st.provider,'codex');
+  assert.equal((await choose('claude')).status,200);
+  assert.equal((await choose('unsupported')).status,400);
+  assert.equal((await (await fetch(base+'/api/state')).json()).provider,'claude');
+  assert.equal((await (await choose('codex')).json()).provider,'codex');
+  ok('provider defaults to Codex and allows switching only between Claude and Codex');
   const html = await (await fetch(base + '/ui/../../package.json')).text();
   assert.ok(!html.includes('playwright-core')); ok('static server blocks path traversal');
 

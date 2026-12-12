@@ -1,7 +1,7 @@
 # 🏭 Game Factory
 
 An agentic software factory for **mobile games**. Type a game idea, or a feature for an existing
-game, and a team of Claude Code agents designs it, builds it, playtests it on a virtual phone,
+game, and a team of Codex or Claude Code agents designs it, builds it, playtests it on a virtual phone,
 fixes what they find and hands you something playable. Every game ships with ads plus a
 **$0.99 "Remove Ads"** in-app purchase, tied to a player account that works across phones.
 
@@ -17,8 +17,14 @@ idea ─► Designer ─► Engineer ─► 📱 Playtest ─► QA/Fixer ─┐
 npm install
 npm start                # → http://localhost:4321
 ```
-Requires Node 20+, Git, Google Chrome (or Edge), and the `claude` CLI logged in. Agents run on your
-Claude Code account.
+Requires Node 20+, Git, Google Chrome (or Edge), and the selected agent CLI.
+The **Agent** selector defaults to Codex. Sign in with ChatGPT using `codex login`.
+The factory checks the login and uses the Codex workspace-write sandbox. Set
+`CODEX_BIN` if the executable is outside PATH. Claude Code uses the existing Claude login.
+The setting persists across restarts and applies to new jobs, Resume and Request changes.
+Running and queued jobs keep their selected provider. There is no automatic fallback.
+Codex input includes cached tokens. Token counts are not a measure of remaining plan quota.
+
 
 ## How it works
 - **New game**: the template (`template/`) is copied to `games/<slug>/` as its own git repo. The job runs on
@@ -56,8 +62,7 @@ Claude Code account.
 { "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true,
   "androidHome": null, "javaHome": null, "gradleHome": null }
 ```
-`model` is passed to `claude --model` (null = your default). Agents may only read/write files in their worktree
-and run `node --check`, `ls` and read-only git (see `lib/claude.js`).
+Set `codexModel` for Codex or `model` for Claude. Leave these unset to use CLI defaults.
 
 ## Layout
 ```

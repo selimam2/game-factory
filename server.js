@@ -78,6 +78,11 @@ createServer(async (req, res) => {
 
     if (req.method === 'POST') {
       const body = await readBody(req);
+      if (path === '/api/settings/provider') {
+        if (!['codex','claude'].includes(body.provider)) return send(res,400,{error:'Choose Codex or Claude'});
+        factory.setProvider(body.provider);
+        return send(res,200,{ provider: body.provider });
+      }
       if (path === '/api/games') {
         if (!body.idea || body.idea.trim().length < 5) return send(res, 400, { error: 'describe the game idea' });
         return send(res, 200, await factory.createGame(body.idea.trim()));

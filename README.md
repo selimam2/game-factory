@@ -1,0 +1,66 @@
+# 🏭 Game Factory
+
+An agentic software factory for **mobile games**. Type a game idea, or a feature for an existing
+game, and a team of Claude Code agents designs it, builds it, playtests it on a virtual phone,
+fixes what they find and hands you something playable. Every game ships with ads plus a
+**$0.99 "Remove Ads"** in-app purchase, tied to a player account that works across phones.
+
+```
+idea ─► Designer ─► Engineer ─► 📱 Playtest ─► QA/Fixer ─┐ (up to 3 rounds)
+              docs/design.md      www/        headless      ▲             │
+                                              Chrome 390×844 └─────────────┘
+                                                               ─► merge (new game) / your review (feature)
+```
+
+## Run it
+```
+npm install
+npm start                # → http://localhost:4321
+```
+Requires Node 20+, Git, Google Chrome (or Edge), and the `claude` CLI logged in. Agents run on your
+Claude Code account.
+
+## How it works
+- **New game**: the template (`template/`) is copied to `games/<slug>/` as its own git repo. The job runs on
+  branch `job-<id>` in a git worktree (`work/<id>/`). Stages:
+  1. **Designer** writes `docs/design.md`: core loop, touch controls, tuning numbers, juice, monetization placement, acceptance criteria and store listing.
+  2. **Engineer** implements it in `www/` (vanilla JS canvas, no build step, offline).
+  3. **Playtest** (`lib/playtest.js`) opens the game as a 390×844 touch phone, plays blind, takes screenshots and
+     checks the hard contracts: no errors, no overflow, Play button, `__factory.getState()`, Remove Ads buy, persist,
+     restore, no ads after purchase, account claim stored.
+  4. **QA/Fixer** reads the report, looks at the screenshots, reviews the code against the spec and fixes it. It repeats until green or for 3 rounds.
+  5. New games auto-merge to `main` when green; otherwise they wait for you.
+- **Feature**: same pipeline on a branch of an existing game. You play the branch in the dashboard's phone preview,
+  then **Accept** (merge), **Request changes** (sends your notes back through build + QA) or **Reject**.
+- **Package Android**: `npm install` + `npx cap add/sync android` in the game. It also builds a debug APK if the Android SDK is installed (Android Studio).
+
+## Money
+- `template/www/src/monetization.js`: banner on menus, frequency-capped interstitials on game over, and a $0.99 non-consumable
+  `remove_ads`, through AdMob (`@capacitor-community/admob`) and store billing (`cordova-plugin-purchase`) in the app,
+  simulated in the browser preview.
+- `template/www/src/accounts.js` + `backend/`: purchases are **claims owned by an account**. Each phone starts with a temp account, and
+  registering keeps the claims. Logging in on another phone merges them. Receipts are verified server-side (Supabase Edge Function).
+  See [backend/README.md](backend/README.md).
+- Each game has `docs/PUBLISHING.md`: the checklist to get from test ads to real money on Play/App Store.
+
+## Config (`config.json`, optional)
+```json
+{ "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true }
+```
+`model` is passed to `claude --model` (null = your default). Agents may only read/write files in their worktree
+and run `node --check`, `ls` and read-only git (see `lib/claude.js`).
+
+## Layout
+```
+server.js            dashboard + API + previews + dev accounts API
+lib/factory.js       jobs, queue, pipeline, git worktrees, Android packaging
+lib/claude.js        runs `claude -p` agents, streams their progress
+lib/playtest.js      phone playtest (playwright-core + your Chrome)
+lib/accounts-dev.js  local copy of the accounts API
+prompts/             designer / builder / QA prompts
+template/            the mobile game starter every game is built from
+backend/supabase/    production accounts backend (SQL + Edge Function)
+games/ work/ data/   generated (gitignored)
+```
+
+`npm test` runs the accounts model tests and a full phone playtest of the template; it needs no agents.

@@ -1,0 +1,95 @@
+# iOS builds on Codemagic's Macs (no Mac needed locally).
+# Same file for every factory game: the bundle id and AdMob id come from capacitor.config.json.
+#
+#   ios-check       compiles the iOS app for the simulator. No Apple account needed. Use it to check the build.
+#   ios-testflight  signs with your App Store Connect API key and uploads to TestFlight.
+#
+# One-time setup (see docs/PUBLISHING.md, "iOS via Codemagic"):
+#   - Codemagic → Team integrations → Developer Portal → add an App Store Connect API key named "GameFactory".
+#   - Codemagic → Environment variables → group "ios_signing" → CERTIFICATE_PRIVATE_KEY (secure).
+#   - The app record must exist in App Store Connect with this bundle id.
+
+definitions:
+  scripts:
+    - &read_ids
+      name: Read app ids from capacitor.config.json
+      script: |
+        echo "BUNDLE_ID=$(node -p "require('./capacitor.config.json').appId")" >> $CM_ENV
+        echo "ADMOB_IOS_APP_ID=$(node -p "(require('./capacitor.config.json').plugins||{}).AdMob?.appIdIos||''")" >> $CM_ENV
+    - &install
+      name: Install dependencies
+      script: npm ci || npm install
+    - &cap_ios
+      name: Create and sync the iOS project
+      script: |
+        [ -d ios ] || npx cap add ios
+        npx cap sync ios
+    - &plist
+      name: Info.plist (AdMob app id, encryption declaration)
+      script: |
+        PLIST=ios/App/App/Info.plist
+        if [ -n "$ADMOB_IOS_APP_ID" ]; then
+          /usr/libexec/PlistBuddy -c "Delete :GADApplicationIdentifier" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string $ADMOB_IOS_APP_ID" "$PLIST"
+        fi
+        /usr/libexec/PlistBuddy -c "Delete :ITSAppUsesNonExemptEncryption" "$PLIST" 2>/dev/null || true
+        /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
+
+workflows:
+  ios-check:
+    name: iOS compile check (simulator, unsigned)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      node: 22
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - *read_ids
+      - *install
+      - *cap_ios
+      - *plist
+      - name: Build for the iOS simulator
+        script: |
+          set -o pipefail
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build | xcpretty
+          cd build/sim/Build/Products/Debug-iphonesimulator && zip -qry "$CM_BUILD_DIR/App-simulator.zip" App.app
+    artifacts:
+      - App-simulator.zip
+
+  ios-testflight:
+    name: iOS → TestFlight
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: GameFactory
+    environment:
+      groups:
+        - ios_signing
+      node: 22
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - *read_ids
+      - *install
+      - *cap_ios
+      - *plist
+      - name: Code signing (creates certificate/profile if missing)
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles
+      - name: Unique build number
+        script: /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date -u +%Y%m%d%H%M)" ios/App/App/Info.plist
+      - name: Build signed IPA
+        script: xcode-project build-ipa --workspace ios/App/App.xcworkspace --scheme App
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true

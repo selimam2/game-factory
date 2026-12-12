@@ -36,6 +36,11 @@ Claude Code account.
   `games/<slug>/android/app/build/outputs/apk/debug/app-debug.apk`. It needs the Android SDK (`ANDROID_HOME`) and JDK 17–21.
   The JDK is taken from `javaHome` in config.json, else a `jdk*` folder next to the SDK, else `JAVA_HOME`.
   Install it on a phone: enable USB debugging, then `adb install -r app-debug.apk`.
+- **iOS (Codemagic)**: there's no Mac locally, so builds run on Codemagic's cloud Macs (500 free M2 minutes a month, then about $0.095/min).
+  Each game has `codemagic.yaml` with `ios-check` (unsigned simulator build) and `ios-testflight` (signed, uploaded to TestFlight).
+  The game's iOS panel pushes `main` to the game's git remote, starts the workflow over the Codemagic API, follows it and
+  downloads the artifacts to `games/<slug>/builds/<buildId>/`. One-time Apple/Codemagic setup: the game's `docs/PUBLISHING.md`.
+  The API token is stored in `data/secrets.json` (gitignored), or set `CM_API_TOKEN`.
 
 ## Money
 - `template/www/src/monetization.js`: banner on menus, frequency-capped interstitials on game over, and a $0.99 non-consumable
@@ -67,4 +72,4 @@ backend/supabase/    production accounts backend (SQL + Edge Function)
 games/ work/ data/   generated (gitignored)
 ```
 
-`npm test` runs the accounts model tests and a full phone playtest of the template; it needs no agents.
+`npm test` runs the accounts model tests, a full phone playtest of the template and an offline iOS/Codemagic job test (fake API + local git remote). It needs no agents and no network.

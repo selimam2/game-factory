@@ -199,14 +199,37 @@ function renderGame() {
       <span class="meta" style="margin:0">${shipped || g.imported ? (busy ? 'Queued behind the current job.' : 'Built on its own branch. You review before it merges.') : 'Available once the first build is merged.'}</span></div>
       <div class="err" id="ferr"></div>
     </div>
+    ${iosCard(g, shipped || g.imported)}
     ${jobs.map(jobCard).join('')}
     ${sel ? jobDetail(sel) : ''}`;
   const lg = $('#log'); if (lg) lg.scrollTop = lg.scrollHeight;
   if (sel && !S.logs[sel.id]) loadLog(sel.id);
 }
 
+function iosCard(g, ready) {
+  const ios = g.ios || {};
+  const tok = S.config?.codemagicToken;
+  return `<div class="card">
+    <div class="row" style="justify-content:space-between"><b>iOS · Codemagic</b>
+      <span class="meta" style="margin:0">Cloud Mac builds: 500 free min/month, then about $0.095/min</span></div>
+    ${tok ? '' : `<div class="row" style="margin-top:10px"><input id="cm-token" type="password" placeholder="Codemagic API token (Teams → Personal Account → Integrations → Codemagic API)" style="flex:1"><button onclick="saveToken()">Save token</button></div>`}
+    <div class="row" style="margin-top:10px">
+      <input id="ios-remote" placeholder="Git remote, e.g. https://github.com/you/${esc(g.slug)}.git" value="${esc(ios.remote || '')}" style="flex:2">
+      <input id="ios-app" placeholder="Codemagic app id (optional: found by repo name)" value="${esc(ios.codemagicAppId || '')}" style="flex:1">
+      <button onclick="saveIos()">Save</button></div>
+    <div class="row" style="margin-top:10px">
+      <button onclick="buildIos('ios-check')" ${ready && tok && ios.remote ? '' : 'disabled'}>📱 iOS check (simulator, free)</button>
+      <button class="primary" onclick="buildIos('ios-testflight')" ${ready && tok && ios.remote ? '' : 'disabled'}>🚀 Build → TestFlight</button>
+      <span class="meta" style="margin:0">${tok ? '' : 'Token needed. '}${ios.remote ? '' : 'Remote needed. '}TestFlight needs the one-time Apple setup in docs/PUBLISHING.md.</span></div>
+    <div class="err" id="ios-err"></div>
+  </div>`;
+}
+async function saveToken() { try { await api('POST', '/api/settings/codemagic', { token: $('#cm-token').value }); await refresh(); } catch (e) { $('#ios-err').textContent = e.message; } }
+async function saveIos() { try { await api('POST', `/api/games/${S.slug}/ios-settings`, { remote: $('#ios-remote').value, codemagicAppId: $('#ios-app').value }); await refresh(); } catch (e) { $('#ios-err').textContent = e.message; } }
+async function buildIos(workflow) { try { const j = await api('POST', `/api/games/${S.slug}/ios`, { workflow }); await refresh(); S.jobId = j.id; render(); } catch (e) { $('#ios-err').textContent = e.message; } }
+
 function jobCard(j) {
-  const kind = { new: 'New game', feature: 'Feature', package: 'Package' }[j.kind];
+  const kind = { new: 'New game', feature: 'Feature', package: 'Android', ios: 'iOS' }[j.kind];
   return `<div class="card job ${j.id === S.jobId ? 'sel' : ''}" onclick="selJob('${j.id}')">
     <div class="top"><span class="badge">${kind}</span><span class="req">${esc(j.request.split('\n')[0])}</span><span class="badge ${j.status}">${j.status}</span></div>
     <div class="stages">${j.stages.map((s) => `<div class="stage ${s.status}" title="${esc(s.note || '')}">${esc(s.label)}${s.startedAt ? ` · ${dur(s.startedAt, s.endedAt)}` : ''}</div>`).join('')}</div>
@@ -219,7 +242,7 @@ function jobDetail(j) {
   if (j.status === 'review') actions.push(`<button class="ok" onclick="act('${j.id}','accept')">✔ Accept &amp; merge</button>`,
     `<button onclick="revise('${j.id}')">↺ Request changes</button>`, `<button class="danger" onclick="act('${j.id}','reject')">✕ Reject</button>`);
   if (['running', 'queued'].includes(j.status)) actions.push(`<button class="danger" onclick="act('${j.id}','cancel')">Stop</button>`);
-  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume</button>`, j.kind !== 'package' ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
+  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume</button>`, !['package', 'ios'].includes(j.kind) ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
   if (j.worktree && ['review', 'running'].includes(j.status)) actions.push(`<button onclick="previewJob('${j.id}')">▶ Play this branch</button>`);
   const last = j.qaRounds?.[j.qaRounds.length - 1];
   const report = S.reports?.[j.id];
@@ -227,6 +250,8 @@ function jobDetail(j) {
     <div class="row" style="justify-content:space-between"><b>Job ${j.id}</b><div class="row">${actions.join('')}</div></div>
     ${j.status === 'review' ? `<textarea id="rev" rows="2" style="margin-top:10px" placeholder="What should change? (for Request changes)"></textarea>` : ''}
     ${j.apk ? `<p class="meta">APK: <code>${esc(j.apk)}</code></p>` : ''}
+    ${j.codemagic ? `<p class="meta">Codemagic: <a style="color:var(--accent)" href="${esc(j.codemagic.url)}" target="_blank">${esc(j.codemagic.status || 'build page')}</a></p>` : ''}
+    ${(j.artifacts || []).map((a) => `<p class="meta">⬇ <code>${esc(a)}</code></p>`).join('')}
     ${last ? `<div class="sect">Playtest round ${last.round}: ${last.pass ? '<span style="color:var(--ok)">pass</span>' : `<span style="color:var(--bad)">${last.failed} failing</span>`}, ${last.warnings} warnings${last.verdict ? ` · QA: ${last.verdict}` : ''}</div>
       <div class="shots">${last.screenshots.map((s) => `<figure><img src="/runs/${j.id}/r${last.round}/${s.file}" onclick="zoom(this.src)"><figcaption>${esc(s.caption)}</figcaption></figure>`).join('')}</div>
       ${report ? `<div class="checks">${report.checks.map((c) => `<div>${c.pass ? '✅' : c.severity === 'warn' ? '⚠️' : '❌'} ${esc(c.name)}</div>`).join('')}</div>` : `<button class="ghost" style="margin-top:6px" onclick="loadReport('${j.id}',${last.round})">Show checks</button>`}` : ''}
@@ -295,7 +320,7 @@ function renderAccounts() {
 }
 
 // ---------------------------------------------------------------- live updates
-async function refresh() { const st = await api('GET', '/api/state'); S.games = st.games; S.jobs = st.jobs; render(); }
+async function refresh() { const st = await api('GET', '/api/state'); S.games = st.games; S.jobs = st.jobs; S.config = st.config; render(); }
 let renderPending = false;
 function soon() { if (renderPending) return; renderPending = true; requestAnimationFrame(() => { renderPending = false; const lg = $('#log'); const atBottom = !lg || lg.scrollHeight - lg.scrollTop - lg.clientHeight < 40; const y = $('#main').scrollTop; render(); $('#main').scrollTop = y; const l2 = $('#log'); if (l2 && atBottom) l2.scrollTop = l2.scrollHeight; }); }
 function connect() {

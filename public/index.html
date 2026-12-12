@@ -139,9 +139,13 @@ function go(p) { Object.assign(S, p); if (p.slug && !p.jobId) S.jobId = (S.games
 
 function latestJob(g) { return S.jobs[(g.jobIds || [])[0]]; }
 
+function updateProviderLabels() {
+  document.querySelectorAll('.retry-provider').forEach(el => el.textContent = $('#provider').value === 'claude' ? 'Claude' : 'Codex');
+}
 function showProvider(value) {
   const el = $('#provider');
   el.value = value;
+  updateProviderLabels();
   el.disabled = false;
 }
 async function changeProvider(el) {
@@ -172,6 +176,7 @@ function render() {
   if (S.view === 'new') renderNew();
   else if (S.view === 'game') renderGame();
   else if (S.view === 'accounts') renderAccounts();
+  updateProviderLabels();
   syncPreview();
 }
 
@@ -263,15 +268,22 @@ function jobCard(j) {
 
 function jobDetail(j) {
   const actions = [];
+  const isAgent = ['new','feature'].includes(j.kind);
+  const next = Object.values(S.jobs).find(x => x.retryOf === j.id);
+  const retryable = isAgent && j.status === 'rejected';
+  if (retryable && next) actions.push(`<button onclick="go({jobId:'${next.id}'})">View retry</button>`);
+  else if (retryable) actions.push(`<button class="primary" onclick="act('${j.id}','retry')">Retry with <span class="retry-provider"></span></button>`);
   if (j.status === 'review') actions.push(`<button class="ok" onclick="act('${j.id}','accept')">✔ Accept &amp; merge</button>`,
     `<button onclick="revise('${j.id}')">↺ Request changes</button>`, `<button class="danger" onclick="act('${j.id}','reject')">✕ Reject</button>`);
   if (['running', 'queued'].includes(j.status)) actions.push(`<button class="danger" onclick="act('${j.id}','cancel')">Stop</button>`);
-  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume</button>`, !['package', 'ios'].includes(j.kind) ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
+  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume${isAgent ? ' with <span class="retry-provider"></span>' : ''}</button>`, !['package', 'ios'].includes(j.kind) ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
   if (j.worktree && ['review', 'running'].includes(j.status)) actions.push(`<button onclick="previewJob('${j.id}')">▶ Play this branch</button>`);
   const last = j.qaRounds?.[j.qaRounds.length - 1];
   const report = S.reports?.[j.id];
   return `<div class="card">
     <div class="row" style="justify-content:space-between"><b>Job ${j.id}</b><div class="row">${actions.join('')}</div></div>
+    ${retryable && !next ? '<p class="meta">Branch discarded. Retry starts a fresh branch in this game with the original request. The previous log stays here.</p>' : ''}
+    ${isAgent && j.status === 'interrupted' ? '<p class="meta">Choose another agent above or wait for your limit to reset. Resume keeps completed stages.</p>' : ''}
     ${j.status === 'review' ? `<textarea id="rev" rows="2" style="margin-top:10px" placeholder="What should change? (for Request changes)"></textarea>` : ''}
     ${j.apk ? `<p class="meta">APK: <code>${esc(j.apk)}</code></p>` : ''}
     ${j.codemagic ? `<p class="meta">Codemagic: <a style="color:var(--accent)" href="${esc(j.codemagic.url)}" target="_blank">${esc(j.codemagic.status || 'build page')}</a></p>` : ''}
@@ -294,7 +306,12 @@ async function addFeature() {
 }
 async function pkg() { const j = await api('POST', `/api/games/${S.slug}/package`); await refresh(); S.jobId = j.id; render(); }
 async function act(id, action) {
-  try { await api('POST', `/api/jobs/${id}/${action}`); if (action === 'accept') { S.preview = null; } await refresh(); }
+  try {
+    const result = await api('POST', `/api/jobs/${id}/${action}`);
+    if (action === 'accept' || action === 'retry') S.preview = null;
+    if (action === 'retry') S.jobId = result.id;
+    await refresh();
+  }
   catch (e) { alert(e.message); }
 }
 async function revise(id) { await api('POST', `/api/jobs/${id}/revise`, { notes: ($('#rev') || {}).value || '' }); await refresh(); }

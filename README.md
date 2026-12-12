@@ -22,7 +22,10 @@ The **Agent** selector defaults to Codex. Sign in with ChatGPT using `codex logi
 The factory checks the login and uses the Codex workspace-write sandbox. Set
 `CODEX_BIN` if the executable is outside PATH. Claude Code uses the existing Claude login.
 The setting persists across restarts and applies to new jobs, Resume and Request changes.
-Running and queued jobs keep their selected provider. There is no automatic fallback.
+Running and queued jobs keep their selected provider.
+After a limit or crash, select an agent and **Resume** to retain finished stages.
+After Discard or Reject, **Retry** starts from main on a fresh branch in the same game.
+The previous log stays available. Repeat clicks open the same retry. There is no automatic fallback.
 Codex input includes cached tokens. Token counts are not a measure of remaining plan quota.
 
 

@@ -1,3 +1,4 @@
+import { chromium } from 'playwright-core';
 // Smoke test without any AI agents: accounts/claims semantics + playtest of the template game.
 // Usage: npm test
 import { spawn } from 'node:child_process';
@@ -65,7 +66,7 @@ const ok = (name) => { pass++; console.log('  ✓', name); };
 
 // ------------------------------------------------------------ server + playtest of the template
 const PORT = 4400 + Math.floor(Math.random() * 400);
-const srv = spawn(process.execPath, [join(CODE, 'server.js')], { env: { ...process.env, FACTORY_HOME: home, PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
+const srv = spawn(process.execPath, [join(CODE, 'server.js')], { env: { ...process.env, FACTORY_HOME: home, CODEX_BIN: join(home,'missing-codex.exe'), PORT: String(PORT) }, stdio: ['ignore', 'pipe', 'inherit'] });
 await new Promise((r) => srv.stdout.on('data', (d) => String(d).includes('running') && r()));
 try {
   const base = `http://127.0.0.1:${PORT}`;
@@ -84,6 +85,31 @@ try {
   ok('provider defaults to Codex and allows switching only between Claude and Codex');
   const html = await (await fetch(base + '/ui/../../package.json')).text();
   assert.ok(!html.includes('playwright-core')); ok('static server blocks path traversal');
+
+  const browser = await chromium.launch({channel:'chrome'});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
+    await page.goto(base);
+    await page.locator('#idea').fill('Test a missing agent');
+    await page.locator('#build').click();
+    await page.getByRole('button',{name:'Discard'}).click();
+    await page.getByRole('button',{name:'Retry with Codex'}).waitFor();
+    await page.selectOption('#provider','claude');
+    await page.getByRole('button',{name:'Retry with Claude'}).waitFor();
+    await page.selectOption('#provider','codex');
+    await page.getByRole('button',{name:'Retry with Codex'}).click();
+    await page.getByRole('button',{name:'Resume with Codex'}).waitFor();
+    const after = await (await fetch(base+'/api/state')).json();
+    const jobs = Object.values(after.jobs);
+    assert.equal(jobs.length,2);
+    const retry = jobs.find(j=>j.retryOf);
+    assert.equal(after.jobs[retry.retryOf].status,'rejected');
+    assert.equal(retry.status,'failed');
+    assert.equal(retry.slug,after.jobs[retry.retryOf].slug);
+    assert.equal((await fetch(base+'/api/jobs/'+retry.id+'/retry',{method:'POST'})).status,400);
+    ok('dashboard recovers from missing agent, discard and retry with the selected provider');
+  } finally { await browser.close(); }
 
   const report = await playtest({ url: `${base}/play/template/index.html`, outDir: join(home, 'pt'), log: (t) => console.log('     ', t) });
   assert.equal(report.pass, true, 'template playtest should pass: ' + JSON.stringify(report.checks.filter((c) => !c.pass)));

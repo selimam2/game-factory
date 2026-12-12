@@ -96,8 +96,9 @@ createServer(async (req, res) => {
       if ((m = path.match(/^\/api\/games\/([\w-]+)\/ios$/))) return send(res, 200, factory.buildIos(m[1], body.workflow || 'ios-check'));
       if ((m = path.match(/^\/api\/games\/([\w-]+)\/ios-settings$/))) return send(res, 200, await factory.setIosSettings(m[1], body));
       if (path === '/api/settings/codemagic') { factory.setCodemagicToken(body.token); return send(res, 200, { ok: true, codemagicToken: factory.hasCodemagicToken() }); }
-      if ((m = path.match(/^\/api\/jobs\/([\w-]+)\/(accept|reject|cancel|resume|revise)$/))) {
+      if ((m = path.match(/^\/api\/jobs\/([\w-]+)\/(accept|reject|cancel|resume|revise|retry)$/))) {
         const [, id, action] = m;
+        if (action === 'retry') return send(res,200,factory.retry(id));
         if (action === 'revise') factory.revise(id, String(body.notes || '').trim() || 'Polish and fix anything that feels off.');
         else await factory[action](id);
         return send(res, 200, factory.state().jobs[id]);

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js && node test/ios.js"
+    "test": "node test/smoke.js && node test/ios.js && node test/recovery.js"
   },
   "dependencies": {
     "playwright-core": "^1.57.0"

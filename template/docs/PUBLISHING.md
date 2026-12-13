@@ -66,3 +66,9 @@ Use iOS check for an unsigned simulator build. The TestFlight workflow requires 
 ## Going live
 
 Complete the content rating, audience, ad, privacy, encryption, support and reviewer-access forms based on actual app behavior. Verify accounts and purchases on two devices and perform a long physical-device test. Store-side approvals and live policy verification remain manual.
+
+## iOS export compliance
+
+Codemagic writes the boolean iosUsesNonExemptEncryption from store.json into Info.plist as ITSAppUsesNonExemptEncryption before signing. The default false assumes only exempt encryption or none, including linked SDKs. Review this when adding dependencies or changing encryption. Set true for non-exempt encryption and follow Apple's documentation requirements. Set null to leave the generated plist unchanged and answer in App Store Connect.
+
+[Apple guidance](https://developer.apple.com/documentation/bundleresources/information-property-list/itsappusesnonexemptencryption)

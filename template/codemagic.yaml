@@ -74,7 +74,18 @@ definitions:
           /usr/libexec/PlistBuddy -c "Delete :GADApplicationIdentifier" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string $ADMOB_IOS_APP_ID" "$PLIST"
         fi
-        # Declare export compliance in App Store Connect after reviewing app encryption.
+        python3 - "$PLIST" <<'PY'
+        import json, pathlib, plistlib, sys
+        store = pathlib.Path('store.json')
+        flag = json.loads(store.read_text(encoding='utf-8')).get('iosUsesNonExemptEncryption') if store.exists() else None
+        if flag is not None:
+            if type(flag) is not bool:
+                sys.exit('iosUsesNonExemptEncryption must be true, false or null')
+            path = pathlib.Path(sys.argv[1])
+            data = plistlib.loads(path.read_bytes())
+            data['ITSAppUsesNonExemptEncryption'] = flag
+            path.write_bytes(plistlib.dumps(data, sort_keys=False))
+        PY
 
 workflows:
   ios-check:

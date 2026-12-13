@@ -32,6 +32,8 @@ The signer checks the recorded assessment and SHA-256, then asks for the key pas
 
 ## iOS
 
+If the Apple record has a different identifier from Android, set iosBundleId in store.json. The CI checkout applies it before generating the Xcode project. Set the iOS mapping in Supabase GAME_APPS to the same identifier.
+
 For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Codemagic. Download App-unsigned.ipa and sign it for your phone locally. This workflow never uploads to Apple. The simulator ZIP is for macOS Simulator only. When diagnosing a failure, start with the first error in the xcode-device.log or xcode-simulator.log artifact.
 
 - iOS, no Mac needed, through **Codemagic** (cloud Macs, 500 free min/month). One-time setup:
@@ -39,7 +41,7 @@ For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Code
   2. Factory dashboard → game → **iOS · Codemagic**: paste your Codemagic API token once (Teams → Personal Account → Integrations → Codemagic API) and the repo URL.
   3. **iOS check** compiles the app for the simulator. No Apple account needed; this verifies the iOS build works.
   4. For TestFlight and the App Store: join the Apple Developer Program ($99/yr), then
-     - create the app in App Store Connect with the bundle id from `capacitor.config.json` (`appId`);
+     - create the app in App Store Connect with the matching iosBundleId (defaults to the Capacitor appId);
      - App Store Connect → Users and Access → Integrations → **App Store Connect API** → create a key (role App Manager), and download the .p8;
      - Codemagic → App settings → Environment variables → create the app-specific group named ios_signing. Restrict access to trusted branches.
      - Set APP_STORE_CONNECT_PRIVATE_KEY (Secure) to the entire multiline .p8 contents including the header and footer. Set APP_STORE_CONNECT_ISSUER_ID to the team Issuer ID from Apple.

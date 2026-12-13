@@ -14,5 +14,6 @@
   "reviewed": {
     "android": false,
     "ios": false
-  }
+  },
+  "iosBundleId": ""
 }

@@ -41,8 +41,11 @@ For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Code
   4. For TestFlight and the App Store: join the Apple Developer Program ($99/yr), then
      - create the app in App Store Connect with the bundle id from `capacitor.config.json` (`appId`);
      - App Store Connect → Users and Access → Integrations → **App Store Connect API** → create a key (role App Manager), and download the .p8;
-     - Codemagic → Team integrations → **Developer Portal** → add that key and name it **`GameFactory`** (the name codemagic.yaml uses);
-     - generate a certificate key once: `ssh-keygen -t rsa -b 2048 -m PEM -f cert_key -q -N ""`. Then Codemagic → app → Environment variables → group **`ios_signing`** → `CERTIFICATE_PRIVATE_KEY` = contents of `cert_key` (mark it Secure). Keep the file safe: it's your distribution certificate's key.
+     - Codemagic → App settings → Environment variables → create the app-specific group named ios_signing. Restrict access to trusted branches.
+     - Set APP_STORE_CONNECT_PRIVATE_KEY (Secure) to the entire multiline .p8 contents including the header and footer. Set APP_STORE_CONNECT_ISSUER_ID to the team Issuer ID from Apple.
+     - Set APP_STORE_CONNECT_KEY_IDENTIFIER to the Apple key ID unless the workflow already sets it under environment.vars. Update that ID when rotating the key.
+     - Set CERTIFICATE_PRIVATE_KEY (Secure) to the separate RSA PEM key used for distribution signing. Reuse the matching key if you already have a certificate. For a new signing identity, generate it once outside the repo with openssl genrsa -out distribution.pem 2048 and back it up securely.
+     - Never commit private keys. These secrets are needed only by the TestFlight workflow.
   5. **Build → TestFlight** signs the app (creating the certificate and profile if needed) and uploads it. Install it on your iPhone through the TestFlight app.
   - Before release, set `apiBase` in `www/src/accounts.config.js` to your deployed accounts backend, and real AdMob ids.
 

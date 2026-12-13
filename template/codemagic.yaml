@@ -6,8 +6,8 @@
 #   ios-testflight  signs with your App Store Connect API key and uploads to TestFlight.
 #
 # One-time setup (see docs/PUBLISHING.md, "iOS via Codemagic"):
-#   - Codemagic → Team integrations → Developer Portal → add an App Store Connect API key named "GameFactory".
-#   - Codemagic → Environment variables → group "ios_signing" → CERTIFICATE_PRIVATE_KEY (secure).
+#   - Configure ios_signing in the app's Codemagic environment settings.
+#   - Store the two private keys as secure multiline variables. See docs/PUBLISHING.md.
 #   - The app record must exist in App Store Connect with this bundle id.
 
 definitions:
@@ -132,21 +132,43 @@ workflows:
     name: iOS → TestFlight
     instance_type: mac_mini_m2
     max_build_duration: 60
-    integrations:
-      app_store_connect: GameFactory
     environment:
       groups:
         - ios_signing
       node: 22
-      xcode: latest
+      xcode: "26.4"
       cocoapods: default
     scripts:
+      - name: Validate TestFlight signing settings
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          node <<'NODE'
+          const {createPrivateKey} = require('node:crypto');
+          const invalid = [];
+          const env = process.env;
+          if (!/^[A-Z0-9]{10}$/.test(env.APP_STORE_CONNECT_KEY_IDENTIFIER || ''))
+            invalid.push('APP_STORE_CONNECT_KEY_IDENTIFIER');
+          if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(env.APP_STORE_CONNECT_ISSUER_ID || ''))
+            invalid.push('APP_STORE_CONNECT_ISSUER_ID');
+          for (const [name,type] of [['APP_STORE_CONNECT_PRIVATE_KEY','ec'],['CERTIFICATE_PRIVATE_KEY','rsa']]) {
+            try {
+              const k=createPrivateKey(env[name]);
+              if (k.asymmetricKeyType!==type || (type==='ec' && k.asymmetricKeyDetails.namedCurve!=='prime256v1')) invalid.push(name);
+            } catch { invalid.push(name); }
+          }
+          if (invalid.length) {
+            console.error('Missing or invalid Codemagic ios_signing settings: '+invalid.join(', '));
+            process.exit(1);
+          }
+          NODE
       - *read_ids
       - *install
       - *cap_ios
       - *plist
       - name: Code signing (creates certificate/profile if missing)
         script: |
+          set -euo pipefail
           keychain initialize
           app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
           keychain add-certificates
@@ -162,5 +184,7 @@ workflows:
       - /tmp/xcodebuild_logs/*.log
     publishing:
       app_store_connect:
-        auth: integration
+        api_key: $APP_STORE_CONNECT_PRIVATE_KEY
+        key_id: $APP_STORE_CONNECT_KEY_IDENTIFIER
+        issuer_id: $APP_STORE_CONNECT_ISSUER_ID
         submit_to_testflight: true

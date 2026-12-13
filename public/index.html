@@ -248,7 +248,8 @@ function iosCard(g, ready) {
       <input id="ios-app" placeholder="Codemagic app id (optional: found by repo name)" value="${esc(ios.codemagicAppId || '')}" style="flex:1">
       <button onclick="saveIos()">Save</button></div>
     <div class="row" style="margin-top:10px">
-      <button onclick="buildIos('ios-check')" ${ready && tok && ios.remote ? '' : 'disabled'}>📱 iOS check (simulator, free)</button>
+      <button onclick="buildIos('ios-check')" ${ready && tok && ios.remote ? '' : 'disabled'}>📱 iOS check (simulator)</button>
+      <button onclick="buildIos('ios-sideload')" ${ready && tok && ios.remote ? '' : 'disabled'}>iPhone sideload · IPA</button>
       <button class="primary" onclick="buildIos('ios-testflight')" ${ready && tok && ios.remote ? '' : 'disabled'}>🚀 Build → TestFlight</button>
       <span class="meta" style="margin:0">${tok ? '' : 'Token needed. '}${ios.remote ? '' : 'Remote needed. '}TestFlight needs the one-time Apple setup in docs/PUBLISHING.md.</span></div>
     <div class="err" id="ios-err"></div>

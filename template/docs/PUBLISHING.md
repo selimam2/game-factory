@@ -32,6 +32,8 @@ The signer checks the recorded assessment and SHA-256, then asks for the key pas
 
 ## iOS
 
+For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Codemagic. Download App-unsigned.ipa and sign it for your phone locally. This workflow never uploads to Apple. The simulator ZIP is for macOS Simulator only. When diagnosing a failure, start with the first error in the xcode-device.log or xcode-simulator.log artifact.
+
 - iOS, no Mac needed, through **Codemagic** (cloud Macs, 500 free min/month). One-time setup:
   1. Push the game to a private GitHub/GitLab/Bitbucket repo and add that repo as an app in Codemagic (codemagic.io).
   2. Factory dashboard → game → **iOS · Codemagic**: paste your Codemagic API token once (Teams → Personal Account → Integrations → Codemagic API) and the repo URL.

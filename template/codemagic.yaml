@@ -1,6 +1,7 @@
 # iOS builds on Codemagic's Macs (no Mac needed locally).
 # Same file for every factory game: the bundle id and AdMob id come from capacitor.config.json.
 #
+#   ios-sideload   creates an unsigned arm64 IPA for local device signing.
 #   ios-check       compiles the iOS app for the simulator. No Apple account needed. Use it to check the build.
 #   ios-testflight  signs with your App Store Connect API key and uploads to TestFlight.
 #
@@ -22,7 +23,7 @@ definitions:
     - &cap_ios
       name: Create and sync the iOS project
       script: |
-        set -e
+        set -eo pipefail
         [ -d ios ] || npx cap add ios
         npx cap sync ios
     - &plist
@@ -54,22 +55,78 @@ workflows:
     max_build_duration: 30
     environment:
       node: 22
-      xcode: latest
+      xcode: "26.4"
       cocoapods: default
     scripts:
       - *read_ids
       - *install
       - *cap_ios
       - *plist
-      - name: Build for the iOS simulator
+      - name: Build for an installed iPhone simulator
         script: |
-          set -o pipefail
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p build
+          xcodebuild -version
+          xcrun simctl list devices available -j > build/simulators.json
+          SIM_ID=$(node -e '
+            const {devices} = require("./build/simulators.json");
+            const phone = Object.entries(devices)
+              .filter(([runtime]) => runtime.includes(".iOS-"))
+              .sort(([a],[b]) => b.localeCompare(a, "en", {numeric:true}))
+              .flatMap(([,list]) => list)
+              .find(d => d.isAvailable && d.name.startsWith("iPhone"));
+            if (!phone) { console.error("No installed iPhone simulator found"); process.exit(1); }
+            console.log(phone.udid);
+          ')
+          echo "Selected simulator $SIM_ID"
           xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=NO build | xcpretty
-          cd build/sim/Build/Products/Debug-iphonesimulator && zip -qry "$CM_BUILD_DIR/App-simulator.zip" App.app
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -derivedDataPath "$PWD/build/sim" CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build/xcode-simulator.log
+          APP=build/sim/Build/Products/Debug-iphonesimulator/App.app
+          test -x "$APP/App"
+          ditto -c -k --keepParent "$APP" App-simulator.zip
     artifacts:
       - App-simulator.zip
+      - build/xcode-simulator.log
+      - build/simulators.json
+
+  ios-sideload:
+    name: iPhone sideload (unsigned IPA)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      node: 22
+      xcode: "26.4"
+      cocoapods: default
+    scripts:
+      - *read_ids
+      - *install
+      - *cap_ios
+      - *plist
+      - name: Compile for physical iPhones and package for local signing
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p build/Payload
+          xcodebuild -version
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -sdk iphoneos \
+            -derivedDataPath "$PWD/build/device" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee build/xcode-device.log
+          APP=build/device/Build/Products/Release-iphoneos/App.app
+          test -x "$APP/App"
+          test -f "$APP/public/index.html"
+          xcrun lipo "$APP/App" -verify_arch arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :DTPlatformName' "$APP/Info.plist")" = iphoneos
+          ditto "$APP" build/Payload/App.app
+          (cd build && /usr/bin/zip -qry ../App-unsigned.ipa Payload)
+          unzip -tq App-unsigned.ipa
+    artifacts:
+      - App-unsigned.ipa
+      - build/xcode-device.log
 
   ios-testflight:
     name: iOS → TestFlight

@@ -84,6 +84,11 @@ try {
   job = await waitJob((await post('/api/games/oldgame/ios', { workflow: 'ios-check' })).id);
   assert.equal(job.status, 'failed'); assert.match(job.error, /failed.*codemagic\.io\/app\/app123\/build\/b2/);
   ok('a failed Codemagic build fails the job with a link to its logs');
+  nextOutcome='finished';
+  job=await waitJob((await post('/api/games/oldgame/ios',{workflow:'ios-sideload'})).id);
+  assert.equal(job.status,'failed'); assert.match(job.error,/No IPA downloaded/);
+  assert.equal(calls.filter(c=>c.method==='POST'&&c.path.endsWith('/builds')).at(-1).body.workflow_id,'ios-sideload');
+  ok('sideload rejects a simulator ZIP and requests the device workflow');
   assert.equal(calls.filter((c) => c.path === '/user/apps').length, 1); ok('app id remembered after the first lookup');
 } finally {
   srv.kill(); cm.close();

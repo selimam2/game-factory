@@ -84,6 +84,65 @@ definitions:
           /usr/libexec/PlistBuddy -c "Delete :GADApplicationIdentifier" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string $ADMOB_IOS_APP_ID" "$PLIST"
         fi
+        # SDK 27 requires scene-based launch. Keep the existing Capacitor storyboard.
+        python3 - "$PLIST" <<'PY'
+        import pathlib, plistlib, sys
+        path = pathlib.Path(sys.argv[1])
+        data = plistlib.loads(path.read_bytes())
+        if 'UIApplicationSceneManifest' in data:
+            if not data['UIApplicationSceneManifest'].get('UISceneConfigurations'):
+                sys.exit('Empty scene configuration. Check the native app lifecycle.')
+            sys.exit(0)
+        delegate = path.with_name('AppDelegate.swift')
+        storyboard = data.pop('UIMainStoryboardFile', None)
+        if not storyboard or not path.with_name('Base.lproj').joinpath(storyboard + '.storyboard').exists():
+            sys.exit('Expected the Capacitor main storyboard')
+        source = delegate.read_text()
+        if 'class FactorySceneDelegate:' not in source:
+            delegate.write_text(source + """
+
+        @objc(FactorySceneDelegate)
+        final class FactorySceneDelegate: UIResponder, UIWindowSceneDelegate {
+            var window: UIWindow?
+
+            func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+                       options connectionOptions: UIScene.ConnectionOptions) {
+                // UIKit instantiates Main.storyboard and sets window before this callback.
+                (UIApplication.shared.delegate as? AppDelegate)?.window = window
+                self.scene(scene, openURLContexts: connectionOptions.urlContexts)
+                for activity in connectionOptions.userActivities {
+                    self.scene(scene, continue: activity)
+                }
+            }
+
+            func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+                for context in contexts {
+                    var options: [UIApplication.OpenURLOptionsKey: Any] = [
+                        .openInPlace: context.options.openInPlace
+                    ]
+                    options[.sourceApplication] = context.options.sourceApplication
+                    options[.annotation] = context.options.annotation
+                    _ = ApplicationDelegateProxy.shared.application(UIApplication.shared,
+                        open: context.url, options: options)
+                }
+            }
+
+            func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+                _ = ApplicationDelegateProxy.shared.application(UIApplication.shared,
+                    continue: userActivity, restorationHandler: { _ in })
+            }
+        }
+        """)
+        data['UIApplicationSceneManifest'] = {
+            'UIApplicationSupportsMultipleScenes': False,
+            'UISceneConfigurations': {'UIWindowSceneSessionRoleApplication': [{
+                'UISceneConfigurationName': 'Default Configuration',
+                'UISceneDelegateClassName': 'FactorySceneDelegate',
+                'UISceneStoryboardFile': storyboard
+            }]}
+        }
+        path.write_bytes(plistlib.dumps(data, sort_keys=False))
+        PY
         python3 - "$PLIST" <<'PY'
         import json, pathlib, plistlib, sys
         store = pathlib.Path('store.json')
@@ -99,7 +158,7 @@ definitions:
 
 workflows:
   ios-check:
-    name: iOS compile check (simulator, unsigned)
+    name: iOS build and launch check (simulator, unsigned)
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
@@ -135,6 +194,16 @@ workflows:
             build 2>&1 | tee build/xcode-simulator.log
           APP=build/sim/Build/Products/Debug-iphonesimulator/App.app
           test -x "$APP/App"
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl install "$SIM_ID" "$APP"
+          xcrun simctl launch "$SIM_ID" "$BUNDLE_ID" | tee build/launch.log
+          PID=$(awk -v id="$BUNDLE_ID:" '$1==id {print $2}' build/launch.log)
+          [[ "$PID" =~ ^[0-9]+$ ]]
+          sleep 8
+          if ! kill -0 "$PID" 2>/dev/null; then
+            xcrun simctl spawn "$SIM_ID" log show --last 1m --style compact --predicate 'process == "App"' || true
+            echo "App exited during launch"; exit 1
+          fi
           ditto -c -k --keepParent "$APP" App-simulator.zip
     artifacts:
       - App-simulator.zip

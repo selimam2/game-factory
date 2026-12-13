@@ -213,14 +213,15 @@ async function importGame() {
 function renderGame() {
   const g = S.games[S.slug]; if (!g) return go({ view: 'new' });
   const jobs = (g.jobIds || []).map((id) => S.jobs[id]).filter(Boolean);
-  const shipped = jobs.some((j) => j.status === 'done' && j.kind !== 'package');
+  const shipped = jobs.some((j) => j.status === 'done' && j.kind === 'new');
   const busy = jobs.some((j) => j.status === 'running' || j.status === 'queued');
   const sel = S.jobs[S.jobId];
   $('#main').innerHTML = `
     <div class="row" style="align-items:flex-start">
       <div style="flex:1"><h2>${esc(g.name)}</h2><p class="sub"><code>${esc(g.path)}</code></p></div>
       <button onclick="previewMain()" ${shipped || g.imported ? '' : 'disabled'}>▶ Play main</button>
-      <button onclick="pkg()" ${shipped || g.imported ? '' : 'disabled'} title="npm install + Capacitor Android project (+ APK if the Android SDK is installed)">📦 Package Android</button>
+      <button class="primary" onclick="prepareRelease()" title="Run store QA, generate artwork and build an unsigned AAB. No uploads." ${(shipped||g.imported)&&!busy?'':'disabled'}>Prepare release</button>
+      <button onclick="pkg()"  ${shipped || g.imported ? '' : 'disabled'} title="npm install + Capacitor Android project (+ APK if the Android SDK is installed)">📦 Package Android</button>
     </div>
     <div class="card">
       <textarea id="feat" rows="3" placeholder="Add a feature or change: e.g. 'Add a daily challenge with a fixed seed and a streak counter'"></textarea>
@@ -258,7 +259,7 @@ async function saveIos() { try { await api('POST', `/api/games/${S.slug}/ios-set
 async function buildIos(workflow) { try { const j = await api('POST', `/api/games/${S.slug}/ios`, { workflow }); await refresh(); S.jobId = j.id; render(); } catch (e) { $('#ios-err').textContent = e.message; } }
 
 function jobCard(j) {
-  const kind = { new: 'New game', feature: 'Feature', package: 'Android', ios: 'iOS' }[j.kind];
+  const kind = { new: 'New game', feature: 'Feature', package: 'Android', release: 'Release prep', ios: 'iOS' }[j.kind];
   return `<div class="card job ${j.id === S.jobId ? 'sel' : ''}" onclick="selJob('${j.id}')">
     <div class="top"><span class="badge">${kind}</span><span class="req">${esc(j.request.split('\n')[0])}</span><span class="badge ${j.status}">${j.status}</span></div>
     <div class="stages">${j.stages.map((s) => `<div class="stage ${s.status}" title="${esc(s.note || '')}">${esc(s.label)}${s.startedAt ? ` · ${dur(s.startedAt, s.endedAt)}` : ''}</div>`).join('')}</div>
@@ -276,7 +277,7 @@ function jobDetail(j) {
   if (j.status === 'review') actions.push(`<button class="ok" onclick="act('${j.id}','accept')">✔ Accept &amp; merge</button>`,
     `<button onclick="revise('${j.id}')">↺ Request changes</button>`, `<button class="danger" onclick="act('${j.id}','reject')">✕ Reject</button>`);
   if (['running', 'queued'].includes(j.status)) actions.push(`<button class="danger" onclick="act('${j.id}','cancel')">Stop</button>`);
-  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume${isAgent ? ' with <span class="retry-provider"></span>' : ''}</button>`, !['package', 'ios'].includes(j.kind) ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
+  if (['failed', 'interrupted', 'canceled'].includes(j.status)) actions.push(`<button class="primary" onclick="act('${j.id}','resume')">Resume${isAgent ? ' with <span class="retry-provider"></span>' : ''}</button>`, isAgent ? `<button class="danger" onclick="act('${j.id}','reject')">Discard</button>` : '');
   if (j.worktree && ['review', 'running'].includes(j.status)) actions.push(`<button onclick="previewJob('${j.id}')">▶ Play this branch</button>`);
   const last = j.qaRounds?.[j.qaRounds.length - 1];
   const report = S.reports?.[j.id];
@@ -285,6 +286,10 @@ function jobDetail(j) {
     ${retryable && !next ? '<p class="meta">Branch discarded. Retry starts a fresh branch in this game with the original request. The previous log stays here.</p>' : ''}
     ${isAgent && j.status === 'interrupted' ? '<p class="meta">Choose another agent above or wait for your limit to reset. Resume keeps completed stages.</p>' : ''}
     ${j.status === 'review' ? `<textarea id="rev" rows="2" style="margin-top:10px" placeholder="What should change? (for Request changes)"></textarea>` : ''}
+    ${j.assessment ? `<div class="card"><b>Release assessment · ${j.assessment.total} checks · ${j.assessment.failed} failures · ${j.assessment.warnings} warnings</b>
+      <p class="meta">Local preparation only. Review the listing, disclosures, screenshots and real-device tests before submission.</p>
+      ${Object.entries(j.assessment.platforms).map(([os,items])=>`<p><b>${os==='ios'?'App Store':'Google Play'}</b></p><ul>${items.map(t=>'<li>'+esc(t)+'</li>').join('')||'<li>Configuration checks passed. Manual review required.</li>'}</ul>`).join('')}
+      <code>${esc(j.assessment.dir)}</code></div>` : ''}
     ${j.apk ? `<p class="meta">APK: <code>${esc(j.apk)}</code></p>` : ''}
     ${j.codemagic ? `<p class="meta">Codemagic: <a style="color:var(--accent)" href="${esc(j.codemagic.url)}" target="_blank">${esc(j.codemagic.status || 'build page')}</a></p>` : ''}
     ${(j.artifacts || []).map((a) => `<p class="meta">⬇ <code>${esc(a)}</code></p>`).join('')}
@@ -303,6 +308,12 @@ async function loadReport(id, round) { const r = await fetch(`/runs/${id}/r${rou
 async function addFeature() {
   try { const j = await api('POST', `/api/games/${S.slug}/features`, { request: $('#feat').value.trim() }); await refresh(); S.jobId = j.id; render(); }
   catch (e) { $('#ferr').textContent = e.message; }
+}
+async function prepareRelease() {
+  try {
+    const j=await api('POST','/api/games/'+S.slug+'/release');
+    S.jobId=j.id; await refresh();
+  } catch(e){alert(e.message)}
 }
 async function pkg() { const j = await api('POST', `/api/games/${S.slug}/package`); await refresh(); S.jobId = j.id; render(); }
 async function act(id, action) {
@@ -324,7 +335,7 @@ function syncPreview(force) {
   if (!S.preview && S.view === 'game') {
     const g = S.games[S.slug], j = S.jobs[S.jobId];
     if (j && j.worktree && ['review', 'running'].includes(j.status) && j.stages.find((s) => s.key === 'build')?.status === 'done') S.preview = { url: `/w/${j.id}/`, label: `${g.name} · branch job-${j.id}` };
-    else if (g && (g.jobIds || []).some((id) => S.jobs[id]?.status === 'done' && S.jobs[id].kind !== 'package') || g?.imported) S.preview = { url: `/play/${g.slug}/`, label: `${g.name} · main` };
+    else if (g && (g.jobIds || []).some((id) => S.jobs[id]?.status === 'done' && S.jobs[id].kind === 'new') || g?.imported) S.preview = { url: `/play/${g.slug}/`, label: `${g.name} · main` };
   }
   const phone = $('#phone');
   const cur = phone.querySelector('iframe');

@@ -55,11 +55,13 @@
   }
 
   /** Creates a temp account + device on first run. */
+  var connecting;
   function ensureDevice() {
     if (token) return Promise.resolve();
-    return call('POST', '/devices', { platform: platform(), name: deviceName() }).then(function (r) {
+    if (connecting) return connecting;
+    return connecting = call('POST', '/devices', { platform: platform(), name: deviceName() }).then(function (r) {
       token = r.deviceToken; save(K_TOKEN, token); setMe(r.me);
-    });
+    }).finally(function () { connecting = null; });
   }
   function refresh() {
     return ensureDevice().then(function () { return call('GET', '/me'); }).then(setMe).catch(function (e) {
@@ -186,8 +188,16 @@
         '<p class="sub" style="margin-top:12px">' + (mode === 'register' ? 'Keep your purchases if you lose or change your phone, and use them on all your phones.' : 'Log in to get your purchases on this phone.') + '</p>' +
         '<input type="email" placeholder="Email" autocomplete="email" data-email><input type="password" placeholder="Password (8+ characters)" autocomplete="' + (mode === 'register' ? 'new-password' : 'current-password') + '" data-pw>' +
         '<div class="err"></div><button class="primary" data-go>' + (mode === 'register' ? 'Create account' : 'Log in') + '</button>' +
-        '<h4>Purchases on this phone</h4>' + claimHtml + '<button data-close>Not now</button>';
+        '<h4>Purchases on this phone</h4>' + claimHtml + '<button data-close>Not now</button>' +
+        (a ? '<button class="danger" data-delete-guest>Delete guest account</button>' : '');
       var err2 = card.querySelector('.err');
+      var guestDelete = card.querySelector('[data-delete-guest]');
+      if (guestDelete) guestDelete.onclick = function () {
+        if (!guestDelete.dataset.confirm) {
+          guestDelete.dataset.confirm = '1'; guestDelete.textContent = 'Tap again to delete guest account'; return;
+        }
+        busy(api.deleteAccount(), err2);
+      };
       card.querySelectorAll('[data-m]').forEach(function (b) { b.onclick = function () { mode = b.getAttribute('data-m'); render(); }; });
       card.querySelector('[data-close]').onclick = function () { o.remove(); };
       card.querySelector('[data-go]').onclick = function () {

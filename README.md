@@ -81,3 +81,11 @@ games/ work/ data/   generated (gitignored)
 ```
 
 `npm test` runs the accounts model tests, a full phone playtest of the template and an offline iOS/Codemagic job test (fake API + local git remote). It needs no agents and no network.
+
+## Release preparation
+
+Choose **Prepare release** inside a merged game. Each run saves an assessment, browser captures, artwork, draft listing and website, and, with the Android toolchain installed, an unsigned release bundle. The assessment records outstanding account and store checks even when packaging succeeds. See [the publishing guide](template/docs/PUBLISHING.md) for signing and TestFlight.
+
+Factory releases use the game repository on disk. Make sure the main checkout contains the exact files you intend to test. Browser tests have their own temporary accounts database. The extended test covers phone and tablet layouts, a simulated visibility change, pause, offline play, three retries, save recovery, optional daily challenges and a one-minute soak. Games with different controls should adapt the selectors in lib/release-qa.js. No real account is required to prepare local candidates.
+
+New games inherit the shared template. Existing games keep their local files. When upgrading an older game, review and migrate the template monetization and account modules, store.json, ignore rules, publishing guide and codemagic.yaml. Do not overwrite game-specific identifiers or art. The signing command reads secrets only in the local terminal.

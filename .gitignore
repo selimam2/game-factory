@@ -3,3 +3,13 @@ data/
 games/
 work/
 .claude/
+config.json
+.env
+.env.*
+*.pem
+*.p8
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+backend/supabase/.temp/

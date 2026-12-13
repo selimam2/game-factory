@@ -92,6 +92,7 @@ createServer(async (req, res) => {
         if (!body.request || body.request.trim().length < 5) return send(res, 400, { error: 'describe the feature' });
         return send(res, 200, factory.addFeature(m[1], body.request.trim()));
       }
+      if ((m = path.match(/^\/api\/games\/([\w-]+)\/release$/))) return send(res,200,factory.prepareRelease(m[1]));
       if ((m = path.match(/^\/api\/games\/([\w-]+)\/package$/))) return send(res, 200, factory.packageAndroid(m[1]));
       if ((m = path.match(/^\/api\/games\/([\w-]+)\/ios$/))) return send(res, 200, factory.buildIos(m[1], body.workflow || 'ios-check'));
       if ((m = path.match(/^\/api\/games\/([\w-]+)\/ios-settings$/))) return send(res, 200, await factory.setIosSettings(m[1], body));

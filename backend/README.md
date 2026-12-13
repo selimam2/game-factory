@@ -31,8 +31,8 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
 
 ## Deploy (about 15 minutes)
-1. Create a project at supabase.com (the free tier is fine). Install the CLI: `npm i -g supabase`, then `supabase login`.
-2. From this folder: `supabase link --project-ref <ref>`, then `supabase db push` (creates the tables).
+1. Create a project at supabase.com (the free tier is fine). Use the Supabase CLI with `npx supabase login`. Prefix subsequent CLI commands with `npx` when using that installation.
+2. From this folder, run `supabase init` if config.toml is absent, then `supabase link --project-ref <ref>`, then `supabase db push` (creates the tables).
 3. Secrets:
    ```
    supabase secrets set GAME_APPS='{"<gameId>":{"android":"com.factorygames.x","ios":"com.factorygames.x"}}'
@@ -47,3 +47,7 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 For a staging project you can `supabase secrets set ALLOW_DEV_RECEIPTS=true` so simulated purchases work there. Never set it in production.
 
 > Status: the dev backend is covered by `npm test`. The Supabase function implements the same contract but hasn't been run against live Supabase, Google Play or App Store credentials yet. Test it with a staging project and license-tester / sandbox purchases before launch.
+
+
+## Ownership refresh
+For new purchases, the server keeps the Google purchase token or Apple transaction ID in the private claims table. Treat this data as sensitive. On the next online account refresh after 24 hours, recheck the store. Only an explicit cancellation or revocation removes ownership. A provider error preserves the current entitlement. Legacy Google claims without tokens need a fresh validation before periodic checks are possible. This is refresh-based, not immediate push notification delivery. Test store outages, refunds and repurchases on staging. Merge game-apps.json into the shared GAME_APPS map, preserving other titles.

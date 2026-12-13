@@ -18,22 +18,34 @@ definitions:
         echo "ADMOB_IOS_APP_ID=$(node -p "(require('./capacitor.config.json').plugins||{}).AdMob?.appIdIos||''")" >> $CM_ENV
     - &install
       name: Install dependencies
-      script: npm ci || npm install
+      script: if [ -f package-lock.json ]; then npm ci; else npm install; fi
     - &cap_ios
       name: Create and sync the iOS project
       script: |
+        set -e
         [ -d ios ] || npx cap add ios
         npx cap sync ios
     - &plist
-      name: Info.plist (AdMob app id, encryption declaration)
+      name: Prepare branded assets and AdMob configuration
       script: |
+        set -e
         PLIST=ios/App/App/Info.plist
+        ASSETS=ios/App/App/Assets.xcassets
+        if [ -f store-assets/icon.png ]; then
+          for f in "$ASSETS"/AppIcon.appiconset/*.png; do cp store-assets/icon.png "$f"; done
+        fi
+        if [ -f store-assets/splash.png ]; then
+          for f in "$ASSETS"/Splash.imageset/*.png; do cp store-assets/splash.png "$f"; done
+        fi
+        VERSION=$(node -p "require('./package.json').version")
+        /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$PLIST"
+        /usr/libexec/PlistBuddy -c "Add :GADDelayAppMeasurementInit bool true" "$PLIST"
+
         if [ -n "$ADMOB_IOS_APP_ID" ]; then
           /usr/libexec/PlistBuddy -c "Delete :GADApplicationIdentifier" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string $ADMOB_IOS_APP_ID" "$PLIST"
         fi
-        /usr/libexec/PlistBuddy -c "Delete :ITSAppUsesNonExemptEncryption" "$PLIST" 2>/dev/null || true
-        /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
+        # Declare export compliance in App Store Connect after reviewing app encryption.
 
 workflows:
   ios-check:
@@ -83,7 +95,9 @@ workflows:
           keychain add-certificates
           xcode-project use-profiles
       - name: Unique build number
-        script: /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(date -u +%Y%m%d%H%M)" ios/App/App/Info.plist
+        script: |
+          set -e
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" ios/App/App/Info.plist
       - name: Build signed IPA
         script: xcode-project build-ipa --workspace ios/App/App.xcworkspace --scheme App
     artifacts:

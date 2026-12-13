@@ -1,26 +1,37 @@
-# Publishing checklist
+# Publishing a factory game
 
-The factory gives you a working game with **test** ads and a **simulated** store.
-To ship it and earn money:
+Use the game dashboard's **Prepare release** button on a merged game. This creates a local report, unsigned Google Play candidate, listing text, screenshots, graphics and website drafts in the job directory under the factory's data/releases folder. It never submits the app. A finished preparation job can still have release blockers.
 
-## 1. Identity
-- [ ] Pick the final name and set `appId` (for example `com.yourstudio.gamename`, which can never change after release) and `appName` in `capacitor.config.json`.
-- [ ] App icon and splash screen: `npx @capacitor/assets generate` from a 1024×1024 `assets/icon.png`.
+## One-time publisher setup
 
-## 2. Ads (AdMob)
-- [ ] Create an AdMob account, add the app (Android and iOS separately), and create one **Banner** and one **Interstitial** unit per platform.
-- [ ] Put the ids in `www/src/monetization.config.js` and the app ids in `capacitor.config.json`, plus `AndroidManifest.xml` (`com.google.android.gms.ads.APPLICATION_ID`) and iOS `Info.plist` (`GADApplicationIdentifier`).
-- [ ] Add an `app-ads.txt` to your website. Set up the GDPR/UMP consent message in AdMob (required in the EU/UK).
-- [ ] iOS: add `NSUserTrackingUsageDescription` and SKAdNetwork ids to `Info.plist`.
+- For an individual launch use your verified legal name for the store agreements. Confirm the public contact address shown by each store. Use a dedicated public support email.
+- Check the app name and final bundle identifier in capacitor.config.json before creating the store records. Keep the bundle ID and accounts gameId stable. Use a distinct ID for each new game.
+- In store.json set publisher, email, support, deletion, privacy, retention and admobPublisherId. Set only public details here. Use HTTPS URLs. Keep credentials, signing files and passwords outside the game and factory repositories.
+- Follow backend/README.md in the factory to deploy the shared accounts backend. Merge game-apps.json into the existing GAME_APPS map. Set the deployed URL as apiBase in www/src/accounts.config.js. Do not enable test receipts on production.
+- Set up both platforms in AdMob. In www/src/monetization.config.js set privacyUrl to the same URL as store.json, then replace each platform's app, banner and interstitial IDs. Set the matching app IDs in capacitor.config.json. Enable consent messages in AdMob and verify the privacy options control. Review the actual SDKs for ATT, required-reason APIs, privacy manifests and disclosures. No personalized ads or tracking permission request is intended here.
+- Use the store product ID remove_ads as a one-time non-consumable on both platforms. Select USD 0.99 or the appropriate local price. Complete banking, tax and paid product agreements. Test cancellation, pending, purchase, restore, duplicate claims, logout, account deletion and refunds with store testers.
+- Run Prepare release again. Review the website drafts and privacy statements, insert accurate retention and rights information, and publish at your chosen URLs. Serve app-ads.txt at the developer website root. Test the external deletion request inbox and the in-game guest and registered account deletion flow.
+- Verify image drafts against physical devices. Factory screenshots use a browser simulation and suppress sample ad banners. Replace with native screenshots where necessary. Custom store-assets icons are preserved for iOS. Review the generated Android icon and banner before every new title.
 
-## 3. Remove Ads, $0.99
-- [ ] Google Play Console → Monetize → In-app products → create **`remove_ads`** (one-time / non-consumable), price $0.99, Active.
-- [ ] App Store Connect → In-App Purchases → **Non-Consumable**, product id `remove_ads`, price tier $0.99. Accept the Paid Apps agreement.
-- [ ] Test with license testers (Play) or a Sandbox account (iOS). "Restore Purchases" must work, since Apple rejects apps without it.
-- [ ] Optional: server-side receipt validation (cordova-plugin-purchase supports a validator URL) to deter piracy.
+## Google Play
 
-## 4. Build
-- Android: install Android Studio (SDK + JDK 21), then `npm install`, `npx cap add android`, `npx cap sync android`, `npx cap open android`, and Build → Generate Signed App Bundle (.aab).
+Install JDK 21 and Android SDK 36. Run Prepare release. Leave the unsigned candidate untouched. The factory records a checksum and increments the Android build code. Set the marketing version in package.json. Keep the previous release and back up your upload key separately.
+
+For a new app with no upload key yet, create one once outside the repository using an interactive terminal. Never overwrite an existing key or use a debug certificate. Enroll in Play App Signing.
+
+~~~powershell
+$env:GF_JDK='D:\Android\jdk-21'
+$env:GF_UPLOAD_KEY='D:\private\glimflip-upload.p12'
+# Create the private folder first. Run this line only for a brand-new upload key.
+& "$env:GF_JDK\bin\keytool.exe" -genkeypair -keystore $env:GF_UPLOAD_KEY -alias upload -keyalg RSA -keysize 3072 -validity 10000 -storetype PKCS12
+# Run from the factory root. Replace the path with the report directory.
+npm run sign:android -- "D:\game-factory\data\releases\GAME\JOB" --internal
+~~~
+
+The signer checks the recorded assessment and SHA-256, then asks for the key password locally. Use internal.aab on an internal test track. The internal option skips only manual review. All other release settings and QA checks still apply. After real-device testing, complete review.md, mark reviewed.android true in store.json, rerun preparation, and sign without --internal. Submit the resulting play-release.aab through Play Console. Check tester eligibility and complete closed testing if required.
+
+## iOS
+
 - iOS, no Mac needed, through **Codemagic** (cloud Macs, 500 free min/month). One-time setup:
   1. Push the game to a private GitHub/GitLab/Bitbucket repo and add that repo as an app in Codemagic (codemagic.io).
   2. Factory dashboard → game → **iOS · Codemagic**: paste your Codemagic API token once (Teams → Personal Account → Integrations → Codemagic API) and the repo URL.
@@ -33,7 +44,9 @@ To ship it and earn money:
   5. **Build → TestFlight** signs the app (creating the certificate and profile if needed) and uploads it. Install it on your iPhone through the TestFlight app.
   - Before release, set `apiBase` in `www/src/accounts.config.js` to your deployed accounts backend, and real AdMob ids.
 
-## 5. Store listing
-- [ ] Privacy policy URL (ads collect device identifiers). Data safety form (Play) / privacy nutrition label (Apple): declare advertising ID usage.
-- [ ] Content rating questionnaire; "Contains ads" = yes; "In-app purchases" = yes.
-- [ ] Screenshots: the factory's playtest screenshots (390×844 @2x) are a starting point.
+
+Use iOS check for an unsigned simulator build. The TestFlight workflow requires production configuration and passing automated tests. TestFlight is for testing and does not submit for public review. Complete review.md and mark reviewed.ios true after testing. Submit manually via App Store Connect. Keep private keys out of the repository.
+
+## Going live
+
+Complete the content rating, audience, ad, privacy, encryption, support and reviewer-access forms based on actual app behavior. Verify accounts and purchases on two devices and perform a long physical-device test. Store-side approvals and live policy verification remain manual.

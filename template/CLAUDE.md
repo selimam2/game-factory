@@ -30,3 +30,6 @@ Juicy and readable on a small screen: clear goal in 3 seconds, instant restart, 
 
 ## Previewing
 Open `www/index.html` through any static server. Add `?factory_test=1` to auto-approve the simulated purchase and skip ad delays.
+
+## Store listing
+When creating a game, fill in store.json with a truthful short description (80 characters or fewer), full description, subtitle (30 characters or fewer), keywords and help. Never invent a publisher, contact details, policy URL or production credentials. Never mark a manual review complete.

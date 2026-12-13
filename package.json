@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/smoke.js && node test/ios.js && node test/recovery.js"
+    "sign:android": "node lib/sign-bundle.js",
+    "test": "node test/smoke.js && node test/ios.js && node test/recovery.js && node test/release.js"
   },
   "dependencies": {
     "playwright-core": "^1.57.0"

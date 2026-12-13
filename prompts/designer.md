@@ -40,3 +40,5 @@ Also append a one-line entry for this feature to a "## Changelog" section at the
 
 Do not modify `www/src/monetization.js` or `www/src/accounts.js`. Finish with a 3-line summary of
 the design.
+
+For a new game, fill out store.json with a short description (80 chars max), description, subtitle, keywords and player help. Keep publisher, contact, approval and account fields untouched. Use only features in the design.

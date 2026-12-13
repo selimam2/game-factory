@@ -132,11 +132,35 @@
     var ids = (C.admob || {})[PLATFORM] || {};
     var AdMob = cap && cap.Plugins && cap.Plugins.AdMob;
     var storeReady = null;
-    var pendingPurchase = null;
+    var pendingPurchase = null, canShow = false, privacyRequired = false;
+    function settlePurchase(ok) {
+      if (pendingPurchase) pendingPurchase(!!ok);
+    }
+    async function consent(reopen) {
+      canShow = false;
+      if (!AdMob) return;
+      try {
+        if (reopen) {
+          await AdMob.removeBanner().catch(function () {});
+          await AdMob.showPrivacyOptionsForm();
+        }
+        var info = await AdMob.requestConsentInfo();
+        if (!reopen && info.status === 'REQUIRED' && info.isConsentFormAvailable)
+          info = await AdMob.showConsentForm();
+        privacyRequired = info.privacyOptionsRequirementStatus === 'REQUIRED';
+        if (info.canRequestAds === true) {
+          await AdMob.initialize({ initializeForTesting: false });
+          canShow = true;
+        }
+      } catch (e) { console.warn('[ads] Consent unavailable, ads paused'); }
+      emit();
+      if (canShow && bannerWanted && !removed) await native.showBanner();
+    }
 
     function initStore() {
       if (storeReady) return storeReady;
       storeReady = new Promise(function (resolve) {
+        setTimeout(function () { resolve(null); }, 30000);
         function go() {
           var CP = window.CdvPurchase;
           if (!CP) { console.warn('[mz] cordova-plugin-purchase missing'); return resolve(null); }
@@ -146,16 +170,18 @@
           if (ACC) {
             // Receipts are verified by our accounts server, which grants the claim to this account.
             store.validator = function (receipt, callback) {
-              var t = (receipt.transactions || [])[0] || {};
+              var t = receipt.transaction || (receipt.transactions || [])[0] || {};
               var storeName = PLATFORM === 'ios' ? 'app_store' : 'google_play';
               ACC.submitClaim(SKU, storeName, {
                 productId: C.removeAdsProductId,
-                transactionId: t.transactionId,
-                purchaseToken: t.purchaseId,
+                transactionId: t.id || t.transactionId,
+                purchaseToken: t.purchaseToken || t.purchaseId,
                 packageName: (window.ACCOUNTS_CONFIG || {}).packageName,
               }).then(function () {
-                callback({ ok: true, data: { id: C.removeAdsProductId, latest_receipt: true, transaction: { type: storeName } } });
+                if (!ACC.hasClaim(SKU)) throw new Error('Missing verified claim');
+                callback({ ok: true, data: { id: C.removeAdsProductId, latest_receipt: true, transaction: { type: platform, id: t.id }, collection: [{id: C.removeAdsProductId, transactionId: t.id}] } });
               }).catch(function (e) {
+                settlePurchase(false);
                 callback({ ok: false, code: e.status === 409 ? 6778003 : 6778001, message: e.message });
               });
             };
@@ -167,7 +193,7 @@
             .approved(function (t) { t.verify(); })
             .verified(function (r) { r.finish(); })
             .finished(function () {
-              if (store.owned(C.removeAdsProductId)) {
+              if (ACC ? ACC.hasClaim(SKU) : store.owned(C.removeAdsProductId)) {
                 setRemoved(ACC ? ACC.hasClaim(SKU) : true);
                 if (pendingPurchase) { pendingPurchase(true); pendingPurchase = null; }
               }
@@ -177,7 +203,7 @@
             console.warn('[mz] store error', e && e.message);
             if (pendingPurchase) { pendingPurchase(false); pendingPurchase = null; }
           });
-          store.initialize([platform]).then(function () { resolve(store); });
+          store.initialize([platform]).then(function () { resolve(store); }, function () { resolve(null); });
         }
         if (window.CdvPurchase) go(); else document.addEventListener('deviceready', go, { once: true });
       });
@@ -186,12 +212,14 @@
 
     return {
       init: function () {
-        var a = AdMob ? AdMob.initialize({ initializeForTesting: false }).catch(function (e) { console.warn('[mz] admob init', e); }) : Promise.resolve();
-        return Promise.all([a, initStore()]);
+        initStore().catch(function () { settlePurchase(false); });
+        return consent(false);
       },
+      privacyRequired: function () { return privacyRequired; },
+      privacy: function () { return consent(true); },
       showBanner: function () {
-        if (!AdMob || !ids.banner) return Promise.resolve();
-        return AdMob.showBanner({ adId: ids.banner, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0 })
+        if (!canShow || !bannerWanted || removed || !AdMob || !ids.banner) return Promise.resolve();
+        return AdMob.showBanner({ adId: ids.banner, npa: true, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0 })
           .then(function () { document.documentElement.style.setProperty('--mz-banner-h', '60px'); })
           .catch(function (e) { console.warn('[mz] banner', e); });
       },
@@ -201,8 +229,8 @@
         return AdMob.hideBanner().catch(function () {});
       },
       showInterstitial: function () {
-        if (!AdMob || !ids.interstitial) return Promise.resolve();
-        return AdMob.prepareInterstitial({ adId: ids.interstitial })
+        if (!canShow || removed || !AdMob || !ids.interstitial) return Promise.resolve();
+        return AdMob.prepareInterstitial({ adId: ids.interstitial, npa: true })
           .then(function () { return AdMob.showInterstitial(); })
           .catch(function (e) { console.warn('[mz] interstitial', e); });
       },
@@ -213,10 +241,15 @@
           var offer = p && p.getOffer();
           if (!offer) return false;
           return new Promise(function (resolve) {
-            pendingPurchase = resolve;
-            offer.order().then(function (err) {
-              if (err) { pendingPurchase = null; resolve(false); }
-            });
+            if (pendingPurchase) return resolve(false);
+            var done = function (ok) {
+              if (pendingPurchase !== done) return;
+              clearTimeout(timer); pendingPurchase = null; resolve(ok);
+            };
+            var timer = setTimeout(function () { done(false); }, 120000);
+            pendingPurchase = done;
+            Promise.resolve().then(function () { return offer.order(); })
+              .then(function (err) { if (err) done(false); }, function () { done(false); });
           });
         });
       },
@@ -304,14 +337,34 @@
       var restore = document.createElement('button');
       restore.type = 'button'; restore.className = 'mz-btn-restore'; restore.setAttribute('data-restore-purchases', '');
       restore.textContent = 'Restore Purchases';
+      var privacy = document.createElement('button');
+      privacy.type = 'button'; privacy.textContent = 'Ad privacy';
+      privacy.className = 'mz-btn-restore';
+      privacy.onclick = function (e) { e.stopPropagation(); native.privacy(); };
       function render() {
+        privacy.hidden = !IS_NATIVE || !native.privacyRequired();
         buy.textContent = removed ? 'Ads removed ✓' : 'Remove Ads – ' + price;
         buy.disabled = removed;
         restore.style.display = removed ? 'none' : '';
       }
-      buy.onclick = function (e) { e.stopPropagation(); api.purchaseRemoveAds(); };
-      restore.onclick = function (e) { e.stopPropagation(); api.restorePurchases(); };
+      function action(button, fn) {
+        return function (e) {
+          e.stopPropagation(); button.disabled = true;
+          fn().then(function (ok) {
+            if (IS_NATIVE && !ok) button.textContent = button === buy ? 'Purchase incomplete · retry' : 'No purchase found · retry';
+          }).catch(function () { button.textContent = 'Unable to connect · retry'; })
+            .finally(function () { button.disabled = removed; });
+        };
+      }
+      buy.onclick = action(buy, api.purchaseRemoveAds);
+      restore.onclick = action(restore, api.restorePurchases);
       wrap.appendChild(buy); wrap.appendChild(restore);
+      if (IS_NATIVE) wrap.appendChild(privacy);
+      if (IS_NATIVE && /^https:\/\//.test(C.privacyUrl || '')) {
+        var policy = document.createElement('a');
+        policy.href = C.privacyUrl; policy.textContent = 'Privacy policy'; policy.className = 'mz-btn-restore';
+        policy.target = '_blank'; policy.rel = 'noopener'; wrap.appendChild(policy);
+      }
       container.appendChild(wrap);
       api.onChange(render); render();
       return wrap;
@@ -321,5 +374,5 @@
   window.Monetization = api;
   if (ACC) ACC.onChange(function () { setRemoved(ACC.hasClaim(SKU)); });
   document.documentElement.classList.toggle('mz-no-ads', removed);
-  adapter.init().then(function () { if (bannerWanted && !removed) adapter.showBanner(); });
+  adapter.init().then(function () { if (!IS_NATIVE && bannerWanted && !removed) adapter.showBanner(); });
 })();

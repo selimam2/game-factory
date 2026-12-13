@@ -88,8 +88,9 @@ async function verifyGooglePlay(gameId: string, sku: string, receipt: any) {
   if (r.status === 404 || r.status === 400) throw new HttpError(402, 'purchase not found', 'invalid_receipt');
   if (!r.ok) throw new HttpError(502, `google play ${r.status}`, 'store_error');
   const p = await r.json();
+  if (p.purchaseState === 1) throw new HttpError(402, 'purchase canceled', 'revoked');
   if (p.purchaseState !== 0) throw new HttpError(402, 'purchase not completed', 'invalid_receipt'); // 0 purchased, 1 canceled, 2 pending
-  return { transactionId: p.orderId || `token:${await sha256(receipt.purchaseToken)}`, raw: p };
+  return { transactionId: p.orderId || `token:${await sha256(receipt.purchaseToken)}`, raw: { purchaseToken: receipt.purchaseToken, checked: Date.now() } };
 }
 
 /** Apple: App Store Server API, Get Transaction Info. */
@@ -105,16 +106,36 @@ async function verifyAppStore(gameId: string, sku: string, receipt: any) {
     iss: Deno.env.get('APPLE_ISSUER_ID'), iat: now, exp: now + 1800, aud: 'appstoreconnect-v1', bid: bundleId,
   }, key, { name: 'ECDSA', hash: 'SHA-256' });
   const path = `/inApps/v1/transactions/${encodeURIComponent(receipt.transactionId)}`;
-  let r = await fetch(`https://api.storekit.itunes.apple.com${path}`, { headers: { Authorization: `Bearer ${jwt}` } });
-  if (r.status === 404) r = await fetch(`https://api.storekit-sandbox.itunes.apple.com${path}`, { headers: { Authorization: `Bearer ${jwt}` } });
+  let r = await fetch(`https://api.storekit.apple.com${path}`, { headers: { Authorization: `Bearer ${jwt}` } });
+  if (r.status === 404) r = await fetch(`https://api.storekit-sandbox.apple.com${path}`, { headers: { Authorization: `Bearer ${jwt}` } });
   if (r.status === 404) throw new HttpError(402, 'transaction not found', 'invalid_receipt');
   if (!r.ok) throw new HttpError(502, `app store ${r.status}`, 'store_error');
   const { signedTransactionInfo } = await r.json();
   // Fetched directly from Apple over TLS, so the payload is trusted without re-verifying the JWS chain.
   const t = JSON.parse(atob(signedTransactionInfo.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
   if (t.bundleId !== bundleId || t.productId !== sku) throw new HttpError(402, 'receipt is for a different product', 'invalid_receipt');
-  if (t.revocationDate) throw new HttpError(402, 'purchase was refunded', 'invalid_receipt');
-  return { transactionId: t.originalTransactionId || t.transactionId, raw: t };
+  if (t.revocationDate) throw new HttpError(402, 'purchase was refunded', 'revoked');
+  return { transactionId: t.originalTransactionId || t.transactionId, raw: { transactionId: t.transactionId, checked: Date.now() } };
+}
+
+// Refresh on use, once a day per purchase. A store outage is never evidence of a refund.
+async function refreshOwnership(id: string) {
+  const list = must(await db.from('claims').select('game_id,sku,store,transaction_id,raw').eq('account_id',id)) as any[];
+  await Promise.all(list.filter(c => c.store !== 'dev' && Date.now() - (c.raw?.checked || 0) >= 86400000).map(async c => {
+    const match = { account_id: id, store: c.store, transaction_id: c.transaction_id };
+    try {
+      if (c.store === 'google_play' && !c.raw?.purchaseToken) return;
+      const result = c.store === 'google_play'
+        ? await verifyGooglePlay(c.game_id,c.sku,c.raw)
+        : await verifyAppStore(c.game_id,c.sku,{ transactionId: c.raw?.transactionId || c.transaction_id });
+      if (result.transactionId === c.transaction_id)
+        must(await db.from('claims').update({raw: result.raw}).match(match));
+    } catch (e) {
+      if (e instanceof HttpError && e.code === 'revoked') {
+        must(await db.from('claims').update({account_id:null, raw:{revoked:true}}).match(match));
+      } else console.warn('Purchase refresh unavailable',c.store);
+    }
+  }));
 }
 
 // ------------------------------------------------------------------ routes
@@ -134,18 +155,23 @@ async function route(req: Request, method: string, path: string) {
   const dev = await deviceFromToken(req);
   const account = must(await db.from('accounts').select('*').eq('id', dev.account_id).single()) as any;
 
-  if (method === 'GET' && path === '/me') return me(dev);
+  if (method === 'GET' && path === '/me') {
+    await refreshOwnership(account.id);
+    return me(dev);
+  }
 
   if (method === 'POST' && path === '/claims') {
     const { gameId, sku, store, receipt = {} } = body;
-    if (!gameId || !sku) throw new HttpError(400, 'gameId and sku required', 'bad_request');
+    if (!gameId || sku !== 'remove_ads') throw new HttpError(400, 'gameId and sku required', 'bad_request');
     let v: { transactionId: string; raw: unknown };
     if (store === 'google_play') v = await verifyGooglePlay(gameId, sku, receipt);
     else if (store === 'app_store') v = await verifyAppStore(gameId, sku, receipt);
     else if (store === 'dev' && Deno.env.get('ALLOW_DEV_RECEIPTS') === 'true' && receipt.transactionId) v = { transactionId: `dev:${receipt.transactionId}`, raw: null };
     else throw new HttpError(400, 'unsupported store', 'unsupported_store');
 
-    const { data: existing } = await db.from('claims').select('account_id').eq('store', store).eq('transaction_id', v.transactionId).maybeSingle();
+    const { data: existing, error: lookupError } = await db.from('claims').select('account_id,game_id,sku').eq('store', store).eq('transaction_id', v.transactionId).maybeSingle();
+    if (lookupError) throw lookupError;
+    if (existing && (existing.game_id !== gameId || existing.sku !== sku)) throw new HttpError(409,'different game or product','invalid_receipt');
     if (existing && existing.account_id && existing.account_id !== account.id) throw new HttpError(409, 'purchase belongs to another account: log in to it', 'claimed_elsewhere');
     // 23505 below = this account already owns the sku via another purchase: fine.
     if (!existing) {
@@ -157,7 +183,10 @@ async function route(req: Request, method: string, path: string) {
         .eq('store', store).eq('transaction_id', v.transactionId).is('account_id', null);
       if (error && error.code !== '23505') throw error;
     }
-    return me(dev);
+    const current = await me(dev);
+    if (!current.claims.some(c=>c.gameId===gameId && c.sku===sku))
+      throw new HttpError(409,'Purchase was not linked. Refresh and retry.','claimed_elsewhere');
+    return current;
   }
 
   if (method === 'POST' && path === '/account/register') {
@@ -197,7 +226,10 @@ async function route(req: Request, method: string, path: string) {
   if (method === 'DELETE' && path === '/account') {
     // claims.account_id -> null (rows kept so receipts can't be reused), devices cascade.
     must(await db.from('accounts').delete().eq('id', account.id));
-    if (account.auth_user_id) await db.auth.admin.deleteUser(account.auth_user_id);
+    if (account.auth_user_id) {
+      const {error}=await db.auth.admin.deleteUser(account.auth_user_id);
+      if(error) throw error;
+    }
     return { deleted: true };
   }
 

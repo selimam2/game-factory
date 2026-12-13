@@ -5,3 +5,11 @@ ios/
 *.apk
 *.aab
 builds/
+*.jks
+*.keystore
+*.p8
+*.p12
+*.pem
+.env
+*.mobileprovision
+cert_key

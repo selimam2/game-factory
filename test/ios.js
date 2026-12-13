@@ -79,6 +79,9 @@ try {
 
   nextOutcome = 'failed';
   job = await waitJob((await post('/api/games/oldgame/ios', { workflow: 'ios-testflight' })).id);
+  assert.equal(job.status,'failed'); assert.match(job.error,/TestFlight preflight/);
+  ok('blocks TestFlight before pushing sample ads or missing backend settings');
+  job = await waitJob((await post('/api/games/oldgame/ios', { workflow: 'ios-check' })).id);
   assert.equal(job.status, 'failed'); assert.match(job.error, /failed.*codemagic\.io\/app\/app123\/build\/b2/);
   ok('a failed Codemagic build fails the job with a link to its logs');
   assert.equal(calls.filter((c) => c.path === '/user/apps').length, 1); ok('app id remembered after the first lookup');

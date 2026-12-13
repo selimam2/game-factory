@@ -42,13 +42,14 @@ For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Code
   3. **iOS check** compiles the app for the simulator. No Apple account needed; this verifies the iOS build works.
   4. For TestFlight and the App Store: join the Apple Developer Program ($99/yr), then
      - create the app in App Store Connect with the matching iosBundleId (defaults to the Capacitor appId);
-     - App Store Connect → Users and Access → Integrations → **App Store Connect API** → create a key (role App Manager), and download the .p8;
+     - App Store Connect → Users and Access → Integrations → **App Store Connect API** → create a team key (Admin for automatic distribution certificate creation, or App Manager with signing assets prepared manually), and download the .p8;
      - Codemagic → App settings → Environment variables → create the app-specific group named ios_signing. Restrict access to trusted branches.
      - Set APP_STORE_CONNECT_PRIVATE_KEY (Secure) to the entire multiline .p8 contents including the header and footer. Set APP_STORE_CONNECT_ISSUER_ID to the team Issuer ID from Apple.
      - Set APP_STORE_CONNECT_KEY_IDENTIFIER to the Apple key ID unless the workflow already sets it under environment.vars. Update that ID when rotating the key.
      - Set CERTIFICATE_PRIVATE_KEY (Secure) to the separate RSA PEM key used for distribution signing. Reuse the matching key if you already have a certificate. For a new signing identity, generate it once outside the repo with openssl genrsa -out distribution.pem 2048 and back it up securely.
+     - For manual setup, have the Account Holder or an Admin create an Apple Distribution certificate using a CSR from the same RSA key as CERTIFICATE_PRIVATE_KEY. Create an App Store Connect provisioning profile for the exact iOS bundle ID and that certificate. Codemagic can then fetch both. A Developer or App Manager key cannot create the distribution certificate.
      - Never commit private keys. These secrets are needed only by the TestFlight workflow.
-  5. **Build → TestFlight** signs the app (creating the certificate and profile if needed) and uploads it. Install it on your iPhone through the TestFlight app.
+  5. **Build → TestFlight** signs the app (creating missing signing assets only with sufficient permissions) and uploads it. Install it on your iPhone through the TestFlight app.
   - Before release, set `apiBase` in `www/src/accounts.config.js` to your deployed accounts backend, and real AdMob ids.
 
 

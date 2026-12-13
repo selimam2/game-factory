@@ -37,6 +37,22 @@ definitions:
       script: |
         set -eo pipefail
         [ -d ios ] || npx cap add ios
+        sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+        if [ "$(echo "$sdk" | cut -d. -f1)" -lt 27 ]; then
+          echo "iOS SDK 27 or later required, found $sdk"; exit 1
+        fi
+        node <<'NODE'
+        const fs = require('node:fs');
+        for (const [file, pattern] of [
+          ['ios/App/App.xcodeproj/project.pbxproj', /(IPHONEOS_DEPLOYMENT_TARGET\s*=\s*)(\d+(?:\.\d+)*)(?=;)/g],
+          ['ios/App/Podfile', /(platform\s+:ios,\s*['"])(\d+(?:\.\d+)*)(?=['"])/g]
+        ]) {
+          const src = fs.readFileSync(file,'utf8');
+          if (!src.match(pattern)) throw Error('Missing deployment target in '+file);
+          fs.writeFileSync(file, src.replace(pattern, (match,prefix,version) =>
+            parseInt(version,10) < 15 ? prefix+'15.0' : match));
+        }
+        NODE
         npx cap sync ios
     - &plist
       name: Prepare branded assets and AdMob configuration
@@ -67,7 +83,7 @@ workflows:
     max_build_duration: 30
     environment:
       node: 22
-      xcode: "26.4"
+      xcode: "27.1"
       cocoapods: default
     scripts:
       - *read_ids
@@ -110,7 +126,7 @@ workflows:
     max_build_duration: 30
     environment:
       node: 22
-      xcode: "26.4"
+      xcode: "27.1"
       cocoapods: default
     scripts:
       - *read_ids
@@ -148,7 +164,7 @@ workflows:
       groups:
         - ios_signing
       node: 22
-      xcode: "26.4"
+      xcode: "27.1"
       cocoapods: default
     scripts:
       - name: Validate TestFlight signing settings

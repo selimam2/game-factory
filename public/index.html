@@ -242,6 +242,7 @@ function iosCard(g, ready) {
   return `<div class="card">
     <div class="row" style="justify-content:space-between"><b>iOS · Codemagic</b>
       <span class="meta" style="margin:0">Cloud Mac builds: 500 free min/month, then about $0.095/min</span></div>
+    ${ios.autoSigning ? `<div class="meta">TestFlight · ${esc(ios.repo)} · ${esc(ios.bundleId)} · ${esc(ios.signingStatus)} · Create the matching app in App Store Connect.</div>` : ''}
     ${tok ? '' : `<div class="row" style="margin-top:10px"><input id="cm-token" type="password" placeholder="Codemagic API token (Teams → Personal Account → Integrations → Codemagic API)" style="flex:1"><button onclick="saveToken()">Save token</button></div>`}
     <div class="row" style="margin-top:10px">
       <input id="ios-remote" placeholder="Git remote, e.g. https://github.com/you/${esc(g.slug)}.git" value="${esc(ios.remote || '')}" style="flex:2">

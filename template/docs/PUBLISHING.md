@@ -37,6 +37,14 @@ If the Apple record has a different identifier from Android, set iosBundleId in 
 For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Codemagic. Download App-unsigned.ipa and sign it for your phone locally. This workflow never uploads to Apple. The simulator ZIP is for macOS Simulator only. When diagnosing a failure, start with the first error in the xcode-device.log or xcode-simulator.log artifact.
 
 - iOS, no Mac needed, through **Codemagic** (cloud Macs, 500 free min/month). One-time setup:
+  **Automatic signing for new factory games on Windows**
+
+  When configured, the dashboard shows the expected GitHub repository and iOS bundle ID. Connect that exact private repository through the Codemagic GitHub integration. The factory checks every two minutes while running and on iOS settings save. It verifies the team and repository, links the origin if missing, and fills missing secure variables in the app's ios_signing group. Existing values are preserved. Keep write access and builds restricted to trusted contributors and branches because workflow code can access the Apple team key. Create the matching App Store Connect record before requesting TestFlight. No build starts during setup.
+
+  To configure another factory installation, run scripts/configure-testflight.ps1 in the factory under the Windows account running the server. Supply -AppleKey (AuthKey_KEYID.p8), -Issuer, -DistributionBackup (DPAPI CurrentUser encrypted RSA PEM), -Team (Codemagic team ID), -Owner (GitHub owner) and -BundlePrefix. Restart the factory after configuration. Rotating credentials for previously linked apps requires updating those apps separately.
+
+  **Manual setup for other games**
+
   1. Push the game to a private GitHub/GitLab/Bitbucket repo and add that repo as an app in Codemagic (codemagic.io).
   2. Factory dashboard → game → **iOS · Codemagic**: paste your Codemagic API token once (Teams → Personal Account → Integrations → Codemagic API) and the repo URL.
   3. **iOS check** compiles the app for the simulator. No Apple account needed; this verifies the iOS build works.

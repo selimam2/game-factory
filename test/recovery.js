@@ -1,5 +1,5 @@
 ﻿import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -23,9 +23,16 @@ async function settle(job) {
   assert.ok(!['running','queued'].includes(job.status), 'job did not settle');
 }
 try {
+  delete process.env.CM_API_TOKEN;
+  mkdirSync(join(root,'data'));
+  writeFileSync(join(root,'data','testflight.json'),JSON.stringify({prefix:'com.studio',owner:'studio'}));
   let f=open();
   f.setProvider('claude');
   const first=await f.createGame('Recovery test game');
+  const game=f.state().games[first.slug];
+  assert.match(game.ios.bundleId,/^com\.studio\.gamerecovery-test-game-[a-f0-9]{4}$/);
+  assert.equal(JSON.parse(readFileSync(join(game.path,'store.json'))).iosBundleId,game.ios.bundleId);
+  assert.match(game.ios.signingStatus,/token/);
   await settle(first);
   assert.equal(first.status,'interrupted');
   assert.equal(first.stages[0].status,'pending');

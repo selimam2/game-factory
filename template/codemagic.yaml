@@ -54,6 +54,16 @@ definitions:
         }
         NODE
         npx cap sync ios
+        # Capacitor's post_install hook can leave individual Pods at iOS 14.
+        node <<'NODE'
+        const fs = require('node:fs');
+        const file = 'ios/App/Pods/Pods.xcodeproj/project.pbxproj';
+        const src = fs.readFileSync(file, 'utf8');
+        const target = /(IPHONEOS_DEPLOYMENT_TARGET\s*=\s*"?)(\d+(?:\.\d+)*)(?="?\s*;)/g;
+        const updated = src.replace(target, (match, prefix, version) =>
+          parseInt(version, 10) < 15 ? prefix + '15.0' : match);
+        if (updated !== src) fs.writeFileSync(file, updated);
+        NODE
     - &plist
       name: Prepare branded assets and AdMob configuration
       script: |

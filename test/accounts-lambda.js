@@ -193,6 +193,11 @@ async function leaderboards(lag, impl) {
   const kept = impl === 'dev' ? A.dump().scores.filter((x) => x.score === 7).map((x) => x.rp || null)
     : [...store.items.values()].filter((x) => x.lbs === 7).map((x) => x.rp || null);
   assert.deepEqual(kept.sort(), [null, JSON.stringify({ v: 1, flips: [3, 9], steps: 400 })].sort()); ok('a daily score keeps its replay (endless scores don\'t)' + tag);
+  const idle = await tok();
+  r = await call(idle, 'POST', '/scores', { gameId: 'g', board: 'daily:2026-12-20', score: 45, replay: { v: 1, flips: [], steps: 300 } });
+  assert.equal(r.status, 200); assert.equal(r.body.unranked, true); assert.equal(r.body.rank, 0);
+  r = await board(idle); assert.equal(r.body.me, null); assert.ok(!r.body.top.some((x) => x.score === 45));
+  ok('a daily run with no input (never flipped) is accepted but not ranked' + tag);
   r = await post(a, 70, 'endless'); r = await post(a, 50, 'endless'); assert.equal(r.body.score, 70); ok('a lower score never replaces the best');
   r = await post(a, 90, 'endless'); assert.equal(r.body.score, 90); ok('a higher score replaces the best on other boards' + tag);
   r = await board(c);

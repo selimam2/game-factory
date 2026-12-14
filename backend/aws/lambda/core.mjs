@@ -81,6 +81,10 @@ export function replayOf(board, replay) {
   const s = JSON.stringify(replay);
   return s.length <= 12000 ? s : null;
 }
+/** A daily attempt whose replay shows no input at all (the cube was never flipped) isn't ranked. */
+export function noInput(board, replay) {
+  return firstWins(board) && !!replay && typeof replay === 'object' && Array.isArray(replay.flips) && replay.flips.length === 0;
+}
 /** Archive document for a board: rows ranked like the live board (competition ranking). */
 export function boardDocument(gameId, board, rows, archivedAt) {
   let rank = 0;
@@ -291,6 +295,8 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
       checkBoard(board, clock(), true);
       if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
       await ensureName(acc);
+      // No input at all (an app opened and left to crash, e.g. an automated launch): accepted, never ranked.
+      if (noInput(board, body.replay)) return { board, name: acc.name, score, rank: 0, total: await store.countAbove(gameId + '#' + board, -1), unranked: true };
       const best = await writeBest(gameId, board, acc, score, achievedAt(body.achievedAt, clock()), firstWins(board), replayOf(board, body.replay));
       return { board, name: acc.name, score: best, ...(await standing(gameId + '#' + board, best)) };
     }

@@ -98,7 +98,9 @@ try {
   const today = 'daily:' + new Date().toISOString().slice(0, 10);
   r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 50 }, t1);
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rank, 1);
-  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 40 }, t1); assert.equal(r.body.score, 50);
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 90 }, t1); assert.equal(r.body.score, 50);
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: 'endless', score: 10 }, t1);
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: 'endless', score: 20 }, t1); assert.equal(r.body.score, 20);
   r = await call('POST', '/v1/scores', { gameId: 'nope', board: today, score: 1 }, t1); assert.equal(r.body.code, 'unknown_game');
   r = await call('GET', '/v1/scores/g/' + encodeURIComponent(today), null, t2);
   assert.equal(r.body.top[0].score, 50); assert.equal(r.body.total, 1); ok('scores: conditional best-score update, top query, count query, GAME_APPS gate');

@@ -100,3 +100,21 @@ assert.throws(()=>eligible({...report,failed:1},manifest,bytes),/QA/);
 eligible(report,manifest,bytes);
 console.log('14 native adapter simulations and 6 signing checks passed');
 // Store refresh checks for the production backend live in test/accounts-lambda.js.
+
+// TestFlight preflight: a deployed backend is either apiBase as https, or 'auto' + https nativeApiBase.
+{
+  const {cpSync,mkdtempSync,rmSync,writeFileSync:wf}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const dir=mkdtempSync(join(tmpdir(),'preflight-'));
+  cpSync('template',dir,{recursive:true});
+  const need='Connect deployed accounts backend and stable game ID';
+  const blocked=(cfg)=>{wf(join(dir,'www/src/accounts.config.js'),'window.ACCOUNTS_CONFIG = {'+cfg+", gameId: 'my-game' };");
+    return JSON.stringify(inspect(dir,'my-game')).includes(need);};
+  assert.equal(blocked("apiBase: 'auto', nativeApiBase: null"),true);
+  assert.equal(blocked("apiBase: 'auto', nativeApiBase: 'https://abc.lambda-url.ca-central-1.on.aws/v1'"),false);
+  assert.equal(blocked("apiBase: 'https://abc.lambda-url.ca-central-1.on.aws/v1'"),false);
+  assert.equal(blocked("apiBase: 'auto', nativeApiBase: 'http://insecure.example/v1'"),true);
+  rmSync(dir,{recursive:true,force:true});
+  console.log('Accounts backend preflight checks passed');
+}

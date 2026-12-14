@@ -116,13 +116,17 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
     return acc.name;
   }
   const scorePk = (gameId, board, acctId) => 'SCR#' + gameId + '#' + board + '#' + acctId;
-  // Keeps the account's best score on a board. Returns the stored best.
-  async function writeBest(gameId, board, acc, score) {
+  // Daily boards are one attempt per day: the first score stands, so replaying (e.g. after a
+  // reinstall) can't raise a rank. Other boards keep the account's best.
+  const firstWins = (board) => board.startsWith('daily:');
+  // Keeps the account's best score on a board (or the first, with firstOnly). Returns the stored score.
+  async function writeBest(gameId, board, acc, score, firstOnly = false) {
     const pk = scorePk(gameId, board, acc.id), at = now();
     try {
       await store.put({ pk, acct: acc.id, gsk: 'SCR#' + gameId + '#' + board, lb: gameId + '#' + board, lbs: score, name: acc.name, gameId, board, at }, { ifAbsent: true });
       return score;
     } catch (e) { if (e.code !== 'exists') throw e; }
+    if (firstOnly) return (await store.get(pk))?.lbs ?? score;
     try { await store.update(pk, { lbs: score, name: acc.name, at }, [], { ifBelow: score }); return score; }
     catch (e) { if (!conflict(e)) throw e; return (await store.get(pk))?.lbs ?? score; }
   }
@@ -145,14 +149,16 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
       if (owned.has(key)) await disown(c);
       else { await setOwner(c, targetId); owned.add(key); moved.push(c); }
     }
-    // Scores follow the player; the better score wins where both played the same board.
+    // Scores follow the player. Where both played the same board the better score wins, except on
+    // daily boards, where the account's existing score stands (a guest replay can't raise it).
     const temp = await store.byAccount(fromId, 'SCR#');
     if (temp.length) {
       const target = await account(targetId), theirs = new Map((await store.byAccount(targetId, 'SCR#')).map((x) => [x.gsk, x.lbs]));
       await ensureName(target);
       for (const x of temp) {
         if (x.acct !== fromId) continue;
-        if (!(theirs.get(x.gsk) >= x.lbs)) await writeBest(x.gameId, x.board, target, x.lbs);
+        const has = theirs.has(x.gsk);
+        if (!has || (!firstWins(x.board) && !(theirs.get(x.gsk) >= x.lbs))) await writeBest(x.gameId, x.board, target, x.lbs);
         await store.del(x.pk);
       }
     }
@@ -266,7 +272,7 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
       checkBoard(board, clock(), true);
       if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
       await ensureName(acc);
-      const best = await writeBest(gameId, board, acc, score);
+      const best = await writeBest(gameId, board, acc, score, firstWins(board));
       return { board, name: acc.name, score: best, ...(await standing(gameId + '#' + board, best)) };
     }
 

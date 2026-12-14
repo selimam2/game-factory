@@ -142,7 +142,10 @@
       try {
         if (reopen) {
           await AdMob.removeBanner().catch(function () {});
-          await AdMob.showPrivacyOptionsForm();
+          // A missing or failed form must not leave ads paused: always refresh below.
+          await AdMob.showPrivacyOptionsForm().catch(function (e) {
+            console.warn('[ads] Privacy options form unavailable', e && e.message);
+          });
         }
         var info = await AdMob.requestConsentInfo();
         if (!reopen && info.status === 'REQUIRED' && info.isConsentFormAvailable)

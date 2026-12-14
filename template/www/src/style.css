@@ -22,3 +22,5 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #14141f; col
 .mz-store .mz-btn-remove-ads:disabled { color: #7bd88f; border-color: #7bd88f55; }
 .mz-store .mz-btn-restore { color: #9a9ab0; border: 0; min-height: 36px; font-size: 13px; }
 .mz-store .acct-btn { color: #9a9ab0; border: 0; min-height: 36px; font-size: 13px; text-decoration: underline; }
+/* Buttons set display, which would otherwise override the hidden attribute. */
+[hidden] { display: none !important; }

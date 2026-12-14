@@ -4,7 +4,7 @@
 terraform {
   required_version = ">= 1.6"
   required_providers {
-    aws     = { source = "hashicorp/aws", version = "~> 5.80" }
+    aws     = { source = "hashicorp/aws", version = "~> 6.0" }
     archive = { source = "hashicorp/archive", version = "~> 2.6" }
   }
   # State lives in S3. Configure at init time, e.g.:
@@ -151,4 +151,14 @@ resource "aws_lambda_permission" "public_url" {
   function_name          = aws_lambda_function.accounts.function_name
   principal              = "*"
   function_url_auth_type = "NONE"
+}
+
+# Some accounts also require lambda:InvokeFunction for Function URLs (403 "requires both ... permissions").
+# Scoped to calls that arrive through the Function URL, so this does not allow direct Invoke API calls.
+resource "aws_lambda_permission" "public_url_invoke" {
+  statement_id             = "AllowPublicFunctionUrlInvoke"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.accounts.function_name
+  principal                = "*"
+  invoked_via_function_url = true
 }

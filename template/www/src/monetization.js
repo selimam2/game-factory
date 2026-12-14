@@ -157,13 +157,48 @@
       if (canShow && bannerWanted && !removed) await native.showBanner();
     }
 
+    // Bound the UI wait without permanently caching a timeout. The plugin
+    // can finish initializing after the first attempt has timed out.
+    function bounded(promise, ms) {
+      var timer;
+      return Promise.race([promise, new Promise(function (resolve) {
+        timer = setTimeout(function () { resolve(null); }, ms);
+      })]).finally(function () { clearTimeout(timer); });
+    }
+    var purchaseIssue = '', refresh = null, nextRefresh = 0;
+    async function availableOffer(store) {
+      function lookup() {
+        var product = store.get(C.removeAdsProductId);
+        return product && product.getOffer();
+      }
+      var offer = lookup();
+      if (offer || !store.update) return offer;
+      if (!refresh && Date.now() >= nextRefresh) {
+        // The plugin normally suppresses updates for ten minutes after startup.
+        nextRefresh = Date.now() + 15000;
+        var interval = store.minTimeBetweenUpdates;
+        if (typeof interval === 'number') store.minTimeBetweenUpdates = 0;
+        refresh = bounded(Promise.resolve().then(function () { return store.update(); }), 8000)
+          .finally(function () {
+            if (typeof interval === 'number') store.minTimeBetweenUpdates = interval;
+            refresh = null;
+          });
+      }
+      if (refresh) await refresh;
+      return lookup();
+    }
     function initStore() {
-      if (storeReady) return storeReady;
+      if (storeReady) return bounded(storeReady, 10000);
       storeReady = new Promise(function (resolve) {
-        setTimeout(function () { resolve(null); }, 30000);
+        var deadline = Date.now() + 10000;
         function go() {
           var CP = window.CdvPurchase;
-          if (!CP) { console.warn('[mz] cordova-plugin-purchase missing'); return resolve(null); }
+          if (!CP || !CP.store) {
+            if (Date.now() < deadline) return setTimeout(function () {
+              try { go(); } catch (e) { console.warn('[mz] store setup failed', e); resolve(null); }
+            }, 100);
+            return resolve(null);
+          }
           var store = CP.store;
           var platform = PLATFORM === 'ios' ? CP.Platform.APPLE_APPSTORE : CP.Platform.GOOGLE_PLAY;
           store.register([{ id: C.removeAdsProductId, type: CP.ProductType.NON_CONSUMABLE, platform: platform }]);
@@ -205,9 +240,13 @@
           });
           store.initialize([platform]).then(function () { resolve(store); }, function () { resolve(null); });
         }
-        if (window.CdvPurchase) go(); else document.addEventListener('deviceready', go, { once: true });
+        go();
       });
-      return storeReady;
+      storeReady = storeReady.then(function (store) {
+        if (!store) storeReady = null;
+        return store;
+      }, function () { storeReady = null; return null; });
+      return bounded(storeReady, 10000);
     }
 
     return {
@@ -215,6 +254,7 @@
         initStore().catch(function () { settlePurchase(false); });
         return consent(false);
       },
+      purchaseIssue: function () { return purchaseIssue; },
       privacyRequired: function () { return privacyRequired; },
       privacy: function () { return consent(true); },
       showBanner: function () {
@@ -235,11 +275,12 @@
           .catch(function (e) { console.warn('[mz] interstitial', e); });
       },
       purchase: function () {
-        return initStore().then(function (store) {
-          if (!store) return false;
-          var p = store.get(C.removeAdsProductId);
-          var offer = p && p.getOffer();
-          if (!offer) return false;
+        purchaseIssue = '';
+        return initStore().then(async function (store) {
+          if (!store) { purchaseIssue = 'Store unavailable · retry'; return false; }
+          var offer = await availableOffer(store);
+          if (removed) return true;
+          if (!offer) { purchaseIssue = 'Item unavailable · retry'; return false; }
           return new Promise(function (resolve) {
             if (pendingPurchase) return resolve(false);
             var done = function (ok) {
@@ -351,7 +392,7 @@
         return function (e) {
           e.stopPropagation(); button.disabled = true;
           fn().then(function (ok) {
-            if (IS_NATIVE && !ok) button.textContent = button === buy ? 'Purchase incomplete · retry' : 'No purchase found · retry';
+            if (IS_NATIVE && !ok) button.textContent = button === buy ? (native.purchaseIssue() || 'Purchase incomplete · retry') : 'No purchase found · retry';
           }).catch(function () { button.textContent = 'Unable to connect · retry'; })
             .finally(function () { button.disabled = removed; });
         };

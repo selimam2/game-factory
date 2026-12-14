@@ -55,6 +55,39 @@ async function simulate(os,mode){
   if(ok){await m.showBanner();assert.equal(adCount,1);assert.equal(await m.restorePurchases(),true)}
 }
 for(const os of ['android','ios'])for(const mode of ['valid','denied','cancel','error','offline','rejected','missing'])await simulate(os,mode);
+// Match the standalone iOS build. No accounts backend or live purchase.
+async function missingOffer(available) {
+  let updates=0, orders=0, owned=false;
+  const callbacks={};
+  for(const key of ['productUpdated','approved','verified','finished','receiptUpdated'])
+    callbacks[key]=fn=>{callbacks['on'+key]=fn;return callbacks};
+  const store={
+    minTimeBetweenUpdates:600000,
+    register(){},when:()=>callbacks,error(){},initialize:async()=>[],
+    owned:()=>owned,restorePurchases:async()=>{},
+    update:async()=>{assert.equal(store.minTimeBetweenUpdates,0);updates++},
+    get:()=>updates && available ? {getOffer:()=>({order:async()=>{
+      orders++;owned=true;callbacks.onfinished();
+    }})} : undefined
+  };
+  const window={Capacitor:{isNativePlatform:()=>true,getPlatform:()=>'ios',Plugins:{}},
+    CdvPurchase:{store,Platform:{APPLE_APPSTORE:'ios'},ProductType:{NON_CONSUMABLE:1}},
+    MONETIZATION_CONFIG:{removeAdsProductId:'remove_ads'}};
+  runInNewContext(source,{window,location:{search:''},console,
+    document:{documentElement:{classList:{toggle(){}},style:{setProperty(){}}}},
+    setTimeout:(fn,n)=>setTimeout(fn,n).unref(),clearTimeout});
+  const m=window.Monetization;
+  assert.equal(await m.purchaseRemoveAds(),available);
+  assert.equal(await m.purchaseRemoveAds(),available);
+  assert.equal(store.minTimeBetweenUpdates,600000);
+  assert.equal(orders,available?1:0);
+  assert.equal(updates,1);
+  assert.equal(m.adsEnabled(),!available);
+  if(available)assert.equal(await m.restorePurchases(),true);
+}
+await missingOffer(true);
+await missingOffer(false);
+console.log('Standalone purchase recovery and missing product checks passed');
 const bytes=Buffer.from('sample'),manifest={sha256:createHash('sha256').update(bytes).digest('hex')};
 const report={failed:0,checks:[{pass:true}],platforms:inspect('template','test').platforms};
 assert.throws(()=>eligible(report,manifest,bytes,true),/blocked/);

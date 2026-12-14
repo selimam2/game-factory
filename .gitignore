@@ -12,4 +12,4 @@ config.json
 *.jks
 *.keystore
 *.mobileprovision
-backend/supabase/.temp/
+backend/aws/terraform/.build/

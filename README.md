@@ -56,7 +56,7 @@ Codex input includes cached tokens. Token counts are not a measure of remaining 
   `remove_ads`, through AdMob (`@capacitor-community/admob`) and store billing (`cordova-plugin-purchase`) in the app,
   simulated in the browser preview.
 - `template/www/src/accounts.js` + `backend/`: purchases are **claims owned by an account**. Each phone starts with a temp account, and
-  registering keeps the claims. Logging in on another phone merges them. Receipts are verified server-side (Supabase Edge Function).
+  registering keeps the claims. Logging in on another phone merges them. Receipts are verified server-side (AWS Lambda).
   See [backend/README.md](backend/README.md).
 - Each game has `docs/PUBLISHING.md`: the checklist to get from test ads to real money on Play/App Store.
 
@@ -76,7 +76,7 @@ lib/playtest.js      phone playtest (playwright-core + your Chrome)
 lib/accounts-dev.js  local copy of the accounts API
 prompts/             designer / builder / QA prompts
 template/            the mobile game starter every game is built from
-backend/supabase/    production accounts backend (SQL + Edge Function)
+backend/aws/         production accounts backend (Lambda + DynamoDB, Terraform)
 games/ work/ data/   generated (gitignored)
 ```
 

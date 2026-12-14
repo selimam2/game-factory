@@ -359,7 +359,7 @@ function renderAccounts() {
   const accs = Object.values(a.accounts), devs = Object.values(a.devices);
   $('#main').innerHTML = `
     <h2>Accounts &amp; claims</h2>
-    <p class="sub">Local dev copy of the accounts backend used by previews and playtests. In production this is the Supabase project in <code>backend/</code>.
+    <p class="sub">Local dev copy of the accounts backend used by previews and playtests. In production this is the AWS Lambda + DynamoDB backend in <code>backend/aws</code>.
     Model: an <b>account</b> has 1..n <b>claims</b> (game + sku); n <b>phones</b> link to one account; phones get a <b>temp</b> account until the player registers.</p>
     <div class="card"><div class="sect" style="margin-top:0">Accounts (${accs.length})</div>
       <table><tr><th>id</th><th>kind</th><th>email</th><th>phones</th><th>claims</th><th>created</th></tr>

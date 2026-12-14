@@ -56,7 +56,7 @@ createServer(async (req, res) => {
     if ((m = path.match(/^\/runs\/([\w-]+)\/(.*)$/))) return sendFile(res, factory.runsDir(m[1]), m[2]);
     if ((m = path.match(/^\/(play|w)\/([\w-]+)$/))) { res.writeHead(302, { Location: path + '/' }); return res.end(); }
 
-    // ---------------------------------------------------- dev accounts backend (same API as backend/supabase)
+    // ---------------------------------------------------- dev accounts backend (same API as backend/aws/lambda)
     if ((m = path.match(/^\/acct\/v1(\/.*)$/))) {
       const body = req.method === 'POST' ? await readBody(req) : {};
       const r = accounts.handle(req.method, m[1], req.headers, body);

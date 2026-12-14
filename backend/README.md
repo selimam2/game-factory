@@ -27,7 +27,7 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 | POST | `/account/logout` | device | | `me` |
 | DELETE | `/devices/:id` | device | | `me` |
 | DELETE | `/account` | device | | `{deleted: true}` |
-| POST | `/scores` | device | `{gameId, board, score}` | `{board, name, score, rank, total}`: keeps the account's **best** score |
+| POST | `/scores` | device | `{gameId, board, score}` | `{board, name, score, rank, total}`: keeps the account's **best** score (**first** score on `daily:` boards) |
 | GET | `/scores/:gameId/:board` | device | | `{board, total, top: [{rank, name, score, me}], me}` (top 20) |
 
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
@@ -36,7 +36,7 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 - A board is any name like `endless` or `daily:2026-12-20`; each game's boards are separate. Ranking is competition style (ties share a rank).
 - A `daily:<date>` board only takes scores within one day of the server's UTC date. That covers every timezone's local date, and old boards close for new scores but stay readable.
 - On their first score, players get a generated nickname (e.g. `NeonFox42`), shown in `me.account.name`. There's no free text, so nothing to moderate.
-- Logging in merges a temp account's scores (the better one wins). Deleting an account deletes its scores.
+- Daily boards are one attempt per day: the **first** score stands, including when logging in merges a guest account's scores. Other boards keep the best. Deleting an account deletes its scores.
 - The Lambda only accepts scores for games listed in `game_apps`; the dev backend accepts any.
 - Scores are trusted from the client. A cheater can post an inflated score; see the game's daily-challenge TODO for run validation.
 

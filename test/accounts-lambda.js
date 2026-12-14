@@ -169,11 +169,12 @@ async function leaderboards(lag, impl = 'lambda') {
   assert.equal((await call(a, 'GET', '/me')).body.account.name, nameA); ok('nickname is on the account');
   r = await post(b, 300); assert.equal(r.body.rank, 1);
   r = await post(c, 120); assert.equal(r.body.rank, 2); ok('ties share a rank (competition ranking)' + tag);
-  r = await post(a, 50); assert.equal(r.body.score, 120); ok('a lower score never replaces the best');
-  r = await post(a, 400); assert.equal(r.body.score, 400); assert.equal(r.body.rank, 1); ok('a higher score replaces the best' + tag);
+  r = await post(a, 400); assert.equal(r.body.score, 120); assert.equal(r.body.rank, 2); ok('daily board: the first score stands, a replay can\'t raise it' + tag);
+  r = await post(a, 70, 'endless'); r = await post(a, 50, 'endless'); assert.equal(r.body.score, 70); ok('a lower score never replaces the best');
+  r = await post(a, 90, 'endless'); assert.equal(r.body.score, 90); ok('a higher score replaces the best on other boards' + tag);
   r = await board(c);
-  assert.deepEqual(r.body.top.map((x) => [x.rank, x.score, x.me]), [[1, 400, false], [2, 300, false], [3, 120, true]]);
-  assert.equal(r.body.top[0].name, nameA); assert.deepEqual([r.body.me.rank, r.body.me.score], [3, 120]); assert.equal(r.body.total, 3);
+  assert.deepEqual(r.body.top.map((x) => [x.rank, x.score, x.me]), [[1, 300, false], [2, 120, false], [2, 120, true]]);
+  assert.equal(r.body.top.find((x) => !x.me && x.score === 120).name, nameA); assert.deepEqual([r.body.me.rank, r.body.me.score], [2, 120]); assert.equal(r.body.total, 3);
   ok('board lists the top scores with the caller marked');
   const d = await phone();
   r = await board(d); assert.equal(r.body.me, null); assert.equal(r.body.total, 3); ok('a player without a score sees the board and no rank');
@@ -199,8 +200,8 @@ async function leaderboards(lag, impl = 'lambda') {
   r = await call(e, 'POST', '/account/login', { email: 'lb@x.com', password: 'password1' });
   assert.equal(r.status, 200);
   r = await board(e);
-  assert.deepEqual([r.body.me.score, r.body.me.name, r.body.total], [999, nameA, 3]); ok('login merges scores: the better one wins, under the account name' + tag);
-  r = await board(e, 'endless'); assert.equal(r.body.me.score, 77); ok('scores on boards the account never played are moved over');
+  assert.deepEqual([r.body.me.score, r.body.me.name, r.body.total], [120, nameA, 3]); ok('login merge: on a daily board the account\'s own score stands, under its name' + tag);
+  r = await board(e, 'endless'); assert.equal(r.body.me.score, 90); ok('merge keeps the better endless score');
 
   r = await call(a, 'DELETE', '/account');
   r = await board(b); assert.equal(r.body.total, 2); assert.ok(!r.body.top.some((x) => x.name === nameA)); ok('deleting an account removes its scores' + tag);

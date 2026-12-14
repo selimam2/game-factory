@@ -94,13 +94,15 @@
     /**
      * Leaderboards. Keeps this account's best score on `board` (e.g. 'daily:2026-12-20' or 'endless');
      * daily boards keep the first score. `achievedAt` (ms since epoch, optional) is when the score was
-     * set, for scores sent later from an offline queue. Resolves {board, name, score, rank, total}.
+     * set, for scores sent later from an offline queue. `replay` (optional, JSON) is the game's record of
+     * the run, kept with a daily score so it can be re-simulated. Resolves {board, name, score, rank, total}.
      */
-    submitScore: function (board, score, achievedAt) {
+    submitScore: function (board, score, achievedAt, replay) {
       if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
       return ensureDevice().then(function () {
         var body = { gameId: CFG.gameId, board: board, score: score };
         if (typeof achievedAt === 'number' && isFinite(achievedAt)) body.achievedAt = achievedAt;
+        if (replay && typeof replay === 'object') body.replay = replay;
         return call('POST', '/scores', body);
       }).then(function (r) {
         if (me && me.account && r && r.name && me.account.name !== r.name) { me.account.name = r.name; save(K_ME, me); }

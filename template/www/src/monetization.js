@@ -453,8 +453,17 @@
      * [data-remove-ads] "Remove Ads – $0.99" and [data-restore-purchases] "Restore Purchases".
      * They update themselves when the purchase state changes. Returns the wrapper element.
      */
+    /**
+     * The store's fine print for an info / settings sheet: Restore Purchases (always shown), Ad privacy
+     * (when Google requires it), Privacy policy and Support (MONETIZATION_CONFIG.privacyUrl / supportUrl).
+     * Use with mountStoreButtons(menu, {parts: 'buy'}) to keep the menu to the Remove Ads button.
+     */
+    mountInfoLinks: function (container) { return api.mountStoreButtons(container, { parts: 'info', className: 'mz-info' }); },
+
     mountStoreButtons: function (container, opts) {
       opts = opts || {};
+      // parts: 'all' (default) | 'buy' (just Remove Ads, e.g. on a menu with an info sheet) | 'info' (see mountInfoLinks)
+      var parts = opts.parts || 'all', info = parts === 'info';
       var wrap = document.createElement('div');
       wrap.className = 'mz-store ' + (opts.className || '');
       var buy = document.createElement('button');
@@ -472,9 +481,10 @@
         buy.textContent = removed ? 'Ads removed ✓' : 'Remove Ads – ' + price;
         buy.disabled = removed;
         // After a successful restore the button stays to say so; otherwise it hides once owned.
+        // In the info sheet it is always there (players look for it there), and can be tapped again.
         if (!removed && restoredHere && !restoring) { restoredHere = false; restore.textContent = 'Restore Purchases'; }
-        restore.style.display = removed && !restoredHere ? 'none' : '';
-        restore.disabled = restoring || removed;
+        restore.style.display = removed && !restoredHere && !info ? 'none' : '';
+        restore.disabled = restoring || (removed && !info);
       }
       function action(button, fn) {
         return function (e) {
@@ -496,12 +506,19 @@
         }, function () { restore.textContent = RESTORE_TEXT.store; })
           .then(function () { restoring = false; render(); });
       };
-      wrap.appendChild(buy); wrap.appendChild(restore);
-      if (IS_NATIVE) wrap.appendChild(privacy);
-      if (IS_NATIVE && /^https:\/\//.test(C.privacyUrl || '')) {
-        var policy = document.createElement('a');
-        policy.href = C.privacyUrl; policy.textContent = 'Privacy policy'; policy.className = 'mz-btn-restore';
-        policy.target = '_blank'; policy.rel = 'noopener'; wrap.appendChild(policy);
+      if (parts !== 'info') wrap.appendChild(buy);
+      if (parts !== 'buy') {
+        wrap.appendChild(restore);
+        if (IS_NATIVE) wrap.appendChild(privacy);
+        // Links: on phones always; in the info sheet also in previews.
+        var link = function (url, text) {
+          if (!(IS_NATIVE || info) || !/^https:\/\//.test(url || '')) return;
+          var a = document.createElement('a');
+          a.href = url; a.textContent = text; a.className = 'mz-btn-restore';
+          a.target = '_blank'; a.rel = 'noopener'; wrap.appendChild(a);
+        };
+        link(C.privacyUrl, 'Privacy policy');
+        if (info) link(C.supportUrl, 'Support');
       }
       container.appendChild(wrap);
       api.onChange(render); render();

@@ -2,6 +2,9 @@
 // The ad unit ids below are Google's public TEST ids. Replace them with your
 // own AdMob ids before publishing (see docs/PUBLISHING.md).
 window.MONETIZATION_CONFIG = {
+  // Public pages linked from the info sheet (Monetization.mountInfoLinks). https only; set before publishing.
+  privacyUrl: '',
+  supportUrl: '',
   // One non-consumable in-app product. Create it in Google Play Console and
   // App Store Connect with this exact id and set its price to $0.99 there.
   removeAdsProductId: 'remove_ads',

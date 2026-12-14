@@ -11,6 +11,7 @@
 //   TOK#<sha256(token)>   device    {id, acct, gsk: DEV#<id>, platform, name, createdAt, lastSeen}
 //   SCR#<game>#<board>#<acct>  score {acct, gsk: SCR#<game>#<board>, lb: <game>#<board>, lbs: score, name, at}
 //                         at = UTC ISO time the score was achieved. GSI "leaderboard" on lb + lbs ranks a board.
+//                         rp = the game's replay of a daily attempt (JSON string, optional), for re-simulation.
 //   ARCH#<game>#<board>   archive marker: the closed daily board was copied to cold storage.
 //   CLM#...               legacy purchase claims (no longer used; removed with their account).
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from 'node:crypto';
@@ -73,6 +74,12 @@ export function achievedAt(value, nowMs) {
 export function guestWins(board, guest, account) {
   if (!account) return true;
   return firstWins(board) ? guest.at < account.at : guest.score > account.score;
+}
+/** A daily attempt's replay, kept with its (first) score so it can be re-simulated: JSON, at most 12 KB. */
+export function replayOf(board, replay) {
+  if (!firstWins(board) || !replay || typeof replay !== 'object') return null;
+  const s = JSON.stringify(replay);
+  return s.length <= 12000 ? s : null;
 }
 /** Archive document for a board: rows ranked like the live board (competition ranking). */
 export function boardDocument(gameId, board, rows, archivedAt) {
@@ -158,10 +165,10 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
   }
   const scorePk = (gameId, board, acctId) => 'SCR#' + gameId + '#' + board + '#' + acctId;
   // Keeps the account's best score on a board (or the first, with firstOnly). Returns the stored score.
-  async function writeBest(gameId, board, acc, score, at, firstOnly) {
+  async function writeBest(gameId, board, acc, score, at, firstOnly, rp) {
     const pk = scorePk(gameId, board, acc.id);
     try {
-      await store.put({ pk, acct: acc.id, gsk: 'SCR#' + gameId + '#' + board, lb: gameId + '#' + board, lbs: score, name: acc.name, gameId, board, at }, { ifAbsent: true });
+      await store.put({ pk, acct: acc.id, gsk: 'SCR#' + gameId + '#' + board, lb: gameId + '#' + board, lbs: score, name: acc.name, gameId, board, at, ...(rp ? { rp } : {}) }, { ifAbsent: true });
       return score;
     } catch (e) { if (e.code !== 'exists') throw e; }
     if (!firstOnly) {
@@ -284,7 +291,7 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
       checkBoard(board, clock(), true);
       if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
       await ensureName(acc);
-      const best = await writeBest(gameId, board, acc, score, achievedAt(body.achievedAt, clock()), firstWins(board));
+      const best = await writeBest(gameId, board, acc, score, achievedAt(body.achievedAt, clock()), firstWins(board), replayOf(board, body.replay));
       return { board, name: acc.name, score: best, ...(await standing(gameId + '#' + board, best)) };
     }
 

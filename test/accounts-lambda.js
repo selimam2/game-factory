@@ -175,12 +175,12 @@ async function identities(lag, impl) {
 
 async function leaderboards(lag, impl) {
   let nowMs = Date.parse('2026-12-20T15:00:00Z');
-  const { call, phone, tag, cleanup } = backend(lag, impl, () => nowMs, impl === 'dev' ? null : ['g']);
+  const { A, store, call, phone, tag, cleanup } = backend(lag, impl, () => nowMs, impl === 'dev' ? null : ['g']);
   const tok = async () => (await phone()).deviceToken;
   const post = (t, score, board = 'daily:2026-12-20', gameId = 'g') => call(t, 'POST', '/scores', { gameId, board, score });
   const board = (t, b = 'daily:2026-12-20') => call(t, 'GET', '/scores/g/' + encodeURIComponent(b));
 
-  const a = await tok(), b = await tok(), c = await tok();
+  const a = await tok(), b = await tok(), c = await tok(), d0 = await tok();
   let r = await post(a, 120);
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rank, 1); assert.equal(r.body.total, 1);
   assert.match(r.body.name, GUEST); ok('first score: rank 1 of 1' + tag);
@@ -188,6 +188,11 @@ async function leaderboards(lag, impl) {
   r = await post(b, 300); assert.equal(r.body.rank, 1);
   r = await post(c, 120); assert.equal(r.body.rank, 2); ok('ties share a rank (competition ranking)' + tag);
   r = await post(a, 400); assert.equal(r.body.score, 120); assert.equal(r.body.rank, 2); ok('daily board: the first score stands, a replay can\'t raise it' + tag);
+  r = await call(d0, 'POST', '/scores', { gameId: 'g', board: 'daily:2026-12-19', score: 7, replay: { v: 1, flips: [3, 9], steps: 400 } });
+  r = await call(d0, 'POST', '/scores', { gameId: 'g', board: 'endless', score: 7, replay: { v: 1 } });
+  const kept = impl === 'dev' ? A.dump().scores.filter((x) => x.score === 7).map((x) => x.rp || null)
+    : [...store.items.values()].filter((x) => x.lbs === 7).map((x) => x.rp || null);
+  assert.deepEqual(kept.sort(), [null, JSON.stringify({ v: 1, flips: [3, 9], steps: 400 })].sort()); ok('a daily score keeps its replay (endless scores don\'t)' + tag);
   r = await post(a, 70, 'endless'); r = await post(a, 50, 'endless'); assert.equal(r.body.score, 70); ok('a lower score never replaces the best');
   r = await post(a, 90, 'endless'); assert.equal(r.body.score, 90); ok('a higher score replaces the best on other boards' + tag);
   r = await board(c);

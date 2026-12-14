@@ -90,15 +90,23 @@
     if (scene.enter) scene.enter();
     if (scene.resize) scene.resize(W, H);
   }
+  // Game time is decoupled from the frame rate: scenes always advance in fixed steps of STEP
+  // seconds, however long a frame took (60/90/120 Hz, dropped frames), so gameplay is identical on
+  // every phone and a run can be replayed exactly from its inputs. Never use frame time in gameplay.
+  var STEP = 1 / 120, MAX_STEPS = 15, acc = 0; // at most 1/8 s of catch-up per frame
   function frame(t) {
-    var dt = Math.min(0.05, (t - last) / 1000 || 0); last = t;
+    var raw = last ? t - last : 0; last = t;
+    if (!(raw > 0)) raw = 0;
     if (!paused && scene) {
-      if (scene.update) scene.update(dt);
+      acc += Math.min(raw, 250) / 1000;
+      var n = 0;
+      while (acc >= STEP && n < MAX_STEPS) { if (scene.update) scene.update(STEP); acc -= STEP; n++; }
+      if (n === MAX_STEPS) acc = 0; // far behind (a hitch): drop the backlog instead of spiralling
       if (scene.draw) scene.draw(ctx, W, H);
-    }
+    } else acc = 0;
     requestAnimationFrame(frame);
   }
-  document.addEventListener('visibilitychange', function () { paused = document.hidden; if (scene && scene.pause && paused) scene.pause(); });
+  document.addEventListener('visibilitychange', function () { paused = document.hidden; acc = 0; if (scene && scene.pause && paused) scene.pause(); });
 
   window.addEventListener('resize', resize);
   resize();
@@ -107,6 +115,8 @@
   window.Engine = {
     canvas: canvas, ctx: ctx, input: input, audio: audio, storage: storage, vibrate: vibrate,
     setScene: setScene,
+    /** Fixed simulation step (s): every scene.update(dt) gets exactly this. */
+    STEP: STEP,
     get scene() { return scene; },
     get W() { return W; }, get H() { return H; },
     /** Safe-area-aware bottom inset in px (banner + home indicator) */

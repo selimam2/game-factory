@@ -211,6 +211,72 @@ async function leaderboards(lag, impl = 'lambda') {
   if (devDir) rmSync(devDir, { recursive: true, force: true });
 }
 
+// Reinstall / new phone: a verified receipt moves the claim off a guest account, never off a registered one.
+// impl 'lambda' uses Apple receipts (verified by a stub); 'dev' uses the dev backend's simulated receipts.
+async function claimTransfer(lag, impl = 'lambda') {
+  const store = memoryStore({ lag });
+  const devDir = impl === 'dev' ? mkdtempSync(join(tmpdir(), 'acct-dev-')) : null;
+  const verify = {
+    async app_store(gameId, sku, receipt) {
+      if (!/^\d+$/.test(receipt.transactionId || '')) throw new HttpError(402, 'transaction not found', 'invalid_receipt');
+      return { transactionId: receipt.transactionId, raw: { transactionId: receipt.transactionId, checked: Date.now() } };
+    },
+  };
+  const A = impl === 'dev' ? createDevAccounts(join(devDir, 'acc.json'))
+    : createAccounts({ store, verify, log: { warn() {}, error() {} } });
+  const storeName = impl === 'dev' ? 'dev' : 'app_store';
+  const call = async (tok, m, p, b) => { const r = await A.handle(m, p, tok ? { authorization: 'Bearer ' + tok } : {}, b); store.settle(); return r; };
+  const phone = async () => (await call(null, 'POST', '/devices', { platform: 'ios' })).body.deviceToken;
+  const claim = (tok, txn, gameId = 'g') => call(tok, 'POST', '/claims', { gameId, sku: 'remove_ads', store: storeName, receipt: { transactionId: txn } });
+  const claims = async (tok) => (await call(tok, 'GET', '/me')).body.claims.filter((c) => c.gameId === 'g').length;
+  const tag = ' [' + impl + (lag ? ', lagging index' : '') + ']';
+
+  const first = await phone();
+  let r = await claim(first, '5000000001');
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.claims.length, 1);
+  const reinstall = await phone();
+  r = await claim(reinstall, '5000000001');
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.claims.length, 1);
+  assert.equal(await claims(first), 0, 'the old guest no longer owns it');
+  ok('claim transfer from guest: a reinstall with the receipt takes the purchase over' + tag);
+  r = await claim(reinstall, '5000000001');
+  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1); ok('re-claiming your own purchase is idempotent' + tag);
+
+  // The receipt holder already owns Remove Ads through another transaction: nothing moves, no error.
+  const other = await phone();
+  await claim(other, '5000000002');
+  r = await claim(reinstall, '5000000002');
+  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1);
+  assert.equal(await claims(other), 1); ok('one claim per account: an owner of the product does not collect a second transaction' + tag);
+
+  r = await call(reinstall, 'POST', '/account/register', { email: 'buyer@x.com', password: 'password1' });
+  assert.equal(r.status, 200);
+  const third = await phone();
+  r = await claim(third, '5000000001');
+  assert.equal(r.status, 409); assert.equal(r.body.code, 'claimed_elsewhere');
+  assert.equal(await claims(reinstall), 1); ok('keep 409 for registered: a registered owner keeps the purchase, the player is told to log in' + tag);
+  r = await call(third, 'POST', '/account/login', { email: 'buyer@x.com', password: 'password1' });
+  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1); ok('logging in gets the purchase on the new phone' + tag);
+
+  // Multi-game: claims are per game. One account owns Remove Ads in several games independently,
+  // and a transaction claimed for one game can't be claimed for another (not even off a guest).
+  r = await claim(third, '5000000003', 'g2');
+  assert.equal(r.status, 200); assert.deepEqual(r.body.claims.map((c) => c.gameId).sort(), ['g', 'g2']);
+  ok('multi-game: an account owns Remove Ads per game' + tag);
+  const guest = await phone();
+  await claim(guest, '5000000004', 'g');
+  r = await claim(third, '5000000004', 'g3');
+  assert.equal(r.status, 409); assert.equal(r.body.code, 'invalid_receipt');
+  assert.equal(await claims(guest), 1); ok('multi-game: a transaction never moves to another game' + tag);
+
+  // Deleted account: claim ownerless, the receipt holder re-claims it on a fresh guest account.
+  r = await call(third, 'DELETE', '/account'); assert.equal(r.body.deleted, true);
+  const fresh = await phone();
+  r = await claim(fresh, '5000000001');
+  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1); ok('a deleted account\'s claim stays ownerless until the receipt holder re-claims it' + tag);
+  if (devDir) rmSync(devDir, { recursive: true, force: true });
+}
+
 async function stores() {
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -282,5 +348,9 @@ await leaderboards(false);
 await leaderboards(true);
 console.log('Dev backend (previews) leaderboard parity');
 await leaderboards(false, 'dev');
+console.log('Claim transfer (reinstall) on both backends');
+await claimTransfer(false);
+await claimTransfer(true);
+await claimTransfer(false, 'dev');
 await stores();
 console.log('Lambda accounts checks passed');

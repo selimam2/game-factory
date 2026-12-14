@@ -22,14 +22,46 @@
   var listeners = [];
   var SKU = 'remove_ads';
   var ACC = window.Accounts && window.Accounts.enabled ? window.Accounts : null; // server-side claims, if configured
-  var removed = false;
-  if (ACC) removed = ACC.hasClaim(SKU);
-  else { try { removed = localStorage.getItem(KEY) === '1'; } catch (e) {} }
+  // Ownership is the union of two sources of truth:
+  //  - the account's claims (server-verified, cached by Accounts for offline use), when a backend is configured;
+  //  - what the store reports on this phone (`local`, persisted in KEY): a StoreKit 2 entitlement on iOS, or
+  //    store.owned() / the purchase result when there is no backend. StoreKit re-reports entitlements at every
+  //    launch, so on iOS `local` is re-checked then (a refund clears it).
+  var local = false;
+  try { local = localStorage.getItem(KEY) === '1'; } catch (e) {}
+  function owned() { return !!(local || (ACC && ACC.hasClaim(SKU))); }
+  var removed = owned();
   var price = C.removeAdsPriceLabel || '$0.99';
   var gameOvers = 0;
   var lastInterstitialAt = 0;
   var bannerWanted = false;
   var stats = { gameOvers: 0, bannerShows: 0, interstitialRequests: 0, interstitialShows: 0, purchaseAttempts: 0, purchases: 0, restores: 0 };
+  // Restore outcome shown on the Restore button. '' while nothing is to report.
+  var RESTORE_TEXT = {
+    restored: 'Ads removed ✓',
+    none: 'No purchase found',
+    elsewhere: 'Bought on another account · log in',
+    store: 'Couldn\'t reach the store · retry',
+    restricted: 'Purchases restricted',
+  };
+  var restoreOutcome = '';
+  var TIMED_OUT = {};
+
+  // Bound a wait without cancelling the work: resolves `onTimeout` (default null) after `ms`.
+  function bounded(promise, ms, onTimeout) {
+    var timer;
+    return Promise.race([promise, new Promise(function (resolve) {
+      timer = setTimeout(function () { resolve(onTimeout === undefined ? null : onTimeout); }, ms);
+    })]).finally(function () { clearTimeout(timer); });
+  }
+  // Maps a POST /claims failure to a restore outcome.
+  function claimOutcome(e) {
+    if (e && e.status === 409 && e.code === 'claimed_elsewhere') return 'elsewhere';
+    if (e && (e.status === 402 || e.code === 'invalid_receipt')) return 'none'; // refunded, unknown, or another game's
+    return 'store';
+  }
+  var RANK = { '': 0, none: 1, store: 2, elsewhere: 3 };
+  function worst(a, b) { return RANK[b] > RANK[a] ? b : a; }
 
   function emit() {
     var s = api.state();
@@ -39,10 +71,15 @@
   function setRemoved(v) {
     if (removed === v) return;
     removed = v;
-    if (!ACC) { try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) {} }
     if (v) adapter.hideBanner();
     else if (bannerWanted) adapter.showBanner();
     emit();
+  }
+  function sync() { setRemoved(owned()); }
+  function setLocal(v) {
+    v = !!v;
+    if (local !== v) { local = v; try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) {} }
+    sync();
   }
 
   // ---------------------------------------------------------------- web mock
@@ -106,10 +143,13 @@
             .then(function () { return ACC.hasClaim(SKU); });
         });
       },
+      // Resolves {owned, issue}; issue is a RESTORE_TEXT key when not owned.
       restore: function () {
-        if (ACC) return ACC.refresh().then(function () { return ACC.hasClaim(SKU); });
+        if (ACC) return bounded(ACC.refresh(), 8000, TIMED_OUT).then(function (r) {
+          return { owned: ACC.hasClaim(SKU), issue: r === TIMED_OUT ? 'store' : 'none' };
+        });
         // Without a backend the mock trusts localStorage.
-        return Promise.resolve(removed);
+        return Promise.resolve({ owned: local, issue: 'none' });
       },
     };
     function mockSheet() {
@@ -160,14 +200,139 @@
       if (canShow && bannerWanted && !removed) await native.showBanner();
     }
 
-    // Bound the UI wait without permanently caching a timeout. The plugin
-    // can finish initializing after the first attempt has timed out.
-    function bounded(promise, ms) {
-      var timer;
-      return Promise.race([promise, new Promise(function (resolve) {
-        timer = setTimeout(function () { resolve(null); }, ms);
-      })]).finally(function () { clearTimeout(timer); });
+    // UI waits use bounded() (above) without permanently caching a timeout:
+    // the plugin can finish initializing after the first attempt has timed out.
+
+    // StoreKit 2 (capacitor-plugin-cdv-purchase on iOS) reports every current entitlement as a
+    // "transactionUpdated" event, at launch and after restore(), including transactions that were
+    // finished long ago. Remember the Remove Ads ones: they are this Apple ID's proof of purchase,
+    // whether or not the product can be listed or bought right now.
+    var entitlements = {}, watching = false, lastEntitlement = null, appleOwnsSeen = false;
+    function storeKit() {
+      return PLATFORM === 'ios' && window.CdvPurchaseCapacitor && cap.Plugins && cap.Plugins.PurchasePlugin;
     }
+    function watchEntitlements() {
+      var plugin = storeKit();
+      if (watching || !plugin || !plugin.addListener) return;
+      watching = true;
+      try {
+        Promise.resolve(plugin.addListener('transactionUpdated', function (d) {
+          if (!d || d.productId !== C.removeAdsProductId || !d.transactionIdentifier) return;
+          if (d.state !== 'PaymentTransactionStatePurchased' && d.state !== 'PaymentTransactionStateRestored') return;
+          lastEntitlement = String(d.transactionIdentifier);
+          entitlements[d.originalTransactionIdentifier || d.transactionIdentifier] = { transactionId: lastEntitlement };
+          // "Restored" events come from Transaction.currentEntitlements, which StoreKit has already
+          // verified: Apple says this Apple ID owns Remove Ads, so ads go away now (also offline).
+          if (d.state === 'PaymentTransactionStateRestored') { appleOwnsSeen = true; setLocal(true); }
+          reconcile();
+        })).catch(function () { watching = false; });
+      } catch (e) { watching = false; }
+    }
+    // The SK2 validator body carries the product id as transaction.id; the transaction is in the JWS.
+    function jwsTransactionId(jws) {
+      try {
+        var p = String(jws).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+        while (p.length % 4) p += '=';
+        var payload = JSON.parse(window.atob(p));
+        return payload.transactionId ? String(payload.transactionId) : null;
+      } catch (e) { return null; }
+    }
+    // Transactions for Remove Ads the store knows this player owns, deduplicated.
+    function ownedTransactions(store) {
+      var list = [], seen = {};
+      function add(t) {
+        var key = t.transactionId || t.purchaseToken;
+        if (key && !seen[key]) { seen[key] = true; list.push(t); }
+      }
+      Object.keys(entitlements).forEach(function (k) { add(entitlements[k]); });
+      try {
+        ((store && store.localReceipts) || []).forEach(function (r) {
+          (r.transactions || []).forEach(function (t) {
+            var ours = (t.products || []).some(function (p) { return p.id === C.removeAdsProductId; });
+            if (ours && (t.state === 'approved' || t.state === 'finished') && /^[\w.:-]+$/.test(String(t.transactionId || '')))
+              add({ transactionId: String(t.transactionId), purchaseToken: t.purchaseToken || t.purchaseId });
+          });
+        });
+      } catch (e) {}
+      return list;
+    }
+    // POST /claims for one store transaction. Concurrent calls for the same transaction (restore and
+    // the plugin's own verify) share one request. Waits for the startup account refresh first, so a
+    // slower /me can't overwrite the claim just granted.
+    var claiming = {};
+    function claim(t) {
+      var key = String(t.transactionId || t.purchaseToken || '');
+      if (claiming[key]) return claiming[key];
+      var p = Promise.resolve(ACC.ready).catch(function () {}).then(function () {
+        return ACC.submitClaim(SKU, PLATFORM === 'ios' ? 'app_store' : 'google_play', {
+          productId: C.removeAdsProductId,
+          transactionId: t.transactionId,
+          purchaseToken: t.purchaseToken,
+          packageName: (window.ACCOUNTS_CONFIG || {}).packageName,
+        });
+      });
+      var clear = function () { delete claiming[key]; };
+      claiming[key] = p;
+      p.then(clear, clear);
+      return p;
+    }
+    // Claims each owned transaction until the account owns Remove Ads. Resolves the worst outcome seen.
+    // A final answer from the server for a transaction (claimed by a registered account, or refunded),
+    // remembered per account so reconciling can't loop on it. Network failures are retried.
+    var refused = {};
+    function txKey(t) { return String(t.transactionId || t.purchaseToken || ''); }
+    function accountId() { var a = ACC.account && ACC.account(); return (a && a.id) || ''; }
+    function claimAll(list) {
+      var outcome = '';
+      return list.reduce(function (prev, t) {
+        return prev.then(function () {
+          if (ACC.hasClaim(SKU)) return;
+          var acct = accountId();
+          return bounded(claim(t), 15000, TIMED_OUT).then(function (r) {
+            if (r === TIMED_OUT) outcome = worst(outcome, 'store');
+          }, function (e) {
+            var o = claimOutcome(e);
+            if (o !== 'store') refused[txKey(t)] = acct;
+            outcome = worst(outcome, o);
+          });
+        });
+      }, bounded(Promise.resolve(ACC.ready), 8000)).then(function () { return outcome; });
+    }
+
+    // Ownership is Apple ∪ claims; reconcile() pushes the Apple side into the account's claims until
+    // nothing changes (a fixed point). Every trigger (a StoreKit entitlement, an account change from
+    // refresh/login/logout/new guest, store setup, a restore) queues a pass; passes never overlap, and
+    // triggers that arrive during a pass coalesce into exactly one more pass. A pass only causes
+    // another one by changing the account (a granted claim), after which hasClaim() ends it, so it settles.
+    var liveStore = null, tail = Promise.resolve(''), queued = null;
+    function reconcile(force) {
+      if (!ACC) return Promise.resolve('');
+      if (queued) { queued.force = queued.force || !!force; return queued.p; }
+      var job = { force: !!force };
+      queued = job;
+      job.p = tail.then(function () {
+        queued = null;
+        if (ACC.hasClaim(SKU)) return '';
+        var acct = accountId();
+        var todo = ownedTransactions(liveStore).filter(function (t) { return job.force || refused[txKey(t)] !== acct; });
+        return todo.length ? claimAll(todo) : '';
+      });
+      tail = job.p.catch(function () { return ''; });
+      return job.p;
+    }
+
+    // No owned transaction: restricted purchases, an unreachable store, or really nothing bought.
+    function nothingFound(syncOk) {
+      var plugin = storeKit();
+      var check = plugin && plugin.canMakePayments
+        ? bounded(Promise.resolve().then(function () { return plugin.canMakePayments(); }).catch(function () { return null; }), 5000)
+        : Promise.resolve(null);
+      return check.then(function (p) {
+        if (p && p.canMakePayments === false) return { owned: false, issue: 'restricted' };
+        return { owned: false, issue: syncOk ? 'none' : 'store' };
+      });
+    }
+
     var storeProblem = '', purchaseIssue = '', refresh = null, nextRefresh = 0;
     async function availableOffer(store) {
       function lookup() {
@@ -210,13 +375,9 @@
             // Receipts are verified by our accounts server, which grants the claim to this account.
             store.validator = function (receipt, callback) {
               var t = receipt.transaction || (receipt.transactions || [])[0] || {};
-              var storeName = PLATFORM === 'ios' ? 'app_store' : 'google_play';
-              ACC.submitClaim(SKU, storeName, {
-                productId: C.removeAdsProductId,
-                transactionId: t.id || t.transactionId,
-                purchaseToken: t.purchaseToken || t.purchaseId,
-                packageName: (window.ACCOUNTS_CONFIG || {}).packageName,
-              }).then(function () {
+              var id = t.id || t.transactionId;
+              if (t.type === 'apple-sk2') id = jwsTransactionId(t.jwsRepresentation) || lastEntitlement;
+              claim({ transactionId: id, purchaseToken: t.purchaseToken || t.purchaseId }).then(function () {
                 if (!ACC.hasClaim(SKU)) throw new Error('Missing verified claim');
                 callback({ ok: true, data: { id: C.removeAdsProductId, latest_receipt: true, transaction: { type: platform, id: t.id }, collection: [{id: C.removeAdsProductId, transactionId: t.id}] } });
               }).catch(function (e) {
@@ -232,12 +393,12 @@
             .approved(function (t) { t.verify(); })
             .verified(function (r) { r.finish(); })
             .finished(function () {
-              if (ACC ? ACC.hasClaim(SKU) : store.owned(C.removeAdsProductId)) {
-                setRemoved(ACC ? ACC.hasClaim(SKU) : true);
-                if (pendingPurchase) { pendingPurchase(true); pendingPurchase = null; }
-              }
+              if (!ACC && store.owned(C.removeAdsProductId)) setLocal(true);
+              sync();
+              if (owned() && pendingPurchase) { pendingPurchase(true); pendingPurchase = null; }
             })
-            .receiptUpdated(function () { if (!ACC && store.owned(C.removeAdsProductId)) setRemoved(true); });
+            .receiptUpdated(function () { if (!ACC && store.owned(C.removeAdsProductId)) setLocal(true); });
+          watchEntitlements(); // before initialize(): StoreKit reports entitlements during init
           store.error(function (e) {
             console.warn('[mz] store error', e && e.message);
             if (pendingPurchase) { pendingPurchase(false); pendingPurchase = null; }
@@ -249,7 +410,12 @@
               else if (error.code === CP.ErrorCode.SETUP) storeProblem = 'Store setup failed';
               else storeProblem = 'Store lookup failed';
             }
+            // StoreKit reported every current entitlement during initialize(). None for Remove Ads
+            // (refunded, or another Apple ID): drop this phone's Apple ownership; claims still count.
+            if (storeKit() && !appleOwnsSeen && !(error && CP.ErrorCode && error.code === CP.ErrorCode.SETUP)) setLocal(false);
+            liveStore = store;
             resolve(store);
+            reconcile();
           }, function () { resolve(null); });
         }
         go();
@@ -313,13 +479,42 @@
           });
         });
       },
+      // Ownership comes from the store's transactions, never from the product being listed.
+      // Resolves {owned, issue}; every wait is bounded.
+      reconcile: function () { return reconcile(); },
       restore: function () {
-        return initStore().then(function (store) {
-          if (!store) return removed;
-          return store.restorePurchases().then(function () {
-            if (ACC) return ACC.refresh().then(function () { return ACC.hasClaim(SKU); });
-            return store.owned(C.removeAdsProductId) || removed;
-          });
+        watchEntitlements();
+        var syncOk = false, store = null;
+        return initStore().then(function (s) {
+          store = s; if (s) liveStore = s;
+          var plugin = storeKit(), sync;
+          // StoreKit 2: AppStore.sync(), then the plugin re-reports every current entitlement
+          // (finished ones too) before resolving. Called directly so it works even if the store
+          // setup or the product listing failed.
+          if (plugin && plugin.restore) sync = Promise.resolve().then(function () { return plugin.restore(); });
+          else if (store) sync = store.restorePurchases().then(function (err) { if (err) throw err; });
+          else sync = Promise.reject(new Error('store unavailable'));
+          return bounded(sync.then(function () { return true; }, function (e) {
+            console.warn('[mz] restore failed', e && e.message); return false;
+          }), 45000, false);
+        }).then(function (ok) {
+          syncOk = ok;
+          var txns = ownedTransactions(store);
+          if (ACC) {
+            // A tap retries everything, including transactions the server refused before.
+            return reconcile(true).then(function (outcome) {
+              // Nothing new to claim: the account may already own it (bought on another phone).
+              if (!ACC.hasClaim(SKU) && !txns.length) return bounded(ACC.refresh(), 8000).then(function () { return outcome; });
+              return outcome;
+            }).then(function (outcome) {
+              if (ACC.hasClaim(SKU)) return { owned: true };
+              if (txns.length) return { owned: false, issue: outcome || 'none' };
+              return nothingFound(syncOk);
+            });
+          }
+          var have = !!txns.length || local;
+          try { have = have || !!(store && store.owned(C.removeAdsProductId)); } catch (e) {}
+          return have ? { owned: true, local: true } : nothingFound(syncOk);
         });
       },
     };
@@ -369,15 +564,29 @@
       if (removed) return Promise.resolve(true);
       stats.purchaseAttempts++;
       return adapter.purchase().then(function (ok) {
-        if (ok) { stats.purchases++; setRemoved(true); }
+        if (ok) { stats.purchases++; if (ACC) sync(); else setLocal(true); }
         return ok;
       });
     },
-    /** Required by Apple: lets players get Remove Ads back on a new device. */
+    /**
+     * Required by Apple: lets players get Remove Ads back after a reinstall or on a new device.
+     * Resolves true when owned; restoreMessage() then explains the outcome. Always settles (bounded).
+     */
     restorePurchases: function () {
       stats.restores++;
-      return adapter.restore().then(function (owned) { if (owned) setRemoved(true); return owned; });
+      restoreOutcome = '';
+      return bounded(Promise.resolve().then(function () { return adapter.restore(); }), 90000, { owned: false, issue: 'store' })
+        .catch(function (e) { console.warn('[mz] restore', e && e.message); return { owned: false, issue: 'store' }; })
+        .then(function (r) {
+          if (r && r.local) setLocal(true); else sync();
+          var has = owned(); // Apple entitlement on this phone ∪ the account's claims
+          // A registered account holds the claim: ads may be off through Apple, but say where it lives.
+          restoreOutcome = r && r.issue === 'elsewhere' ? 'elsewhere' : has ? 'restored' : (r && r.issue) || 'none';
+          return has;
+        });
     },
+    /** Short text for the last restore's outcome ('' before any restore). */
+    restoreMessage: function () { return RESTORE_TEXT[restoreOutcome] || ''; },
     /** Account button for the menu (register / log in / devices). No-op without a backend. */
     mountAccountButton: function (container) {
       return window.Accounts ? window.Accounts.mountAccountButton(container) : null;
@@ -401,11 +610,15 @@
       privacy.type = 'button'; privacy.textContent = 'Ad privacy';
       privacy.className = 'mz-btn-restore';
       privacy.onclick = function (e) { e.stopPropagation(); native.privacy(); };
+      var restoring = false, restoredHere = false;
       function render() {
         privacy.hidden = !IS_NATIVE || !native.privacyRequired();
         buy.textContent = removed ? 'Ads removed ✓' : 'Remove Ads – ' + price;
         buy.disabled = removed;
-        restore.style.display = removed ? 'none' : '';
+        // After a successful restore the button stays to say so; otherwise it hides once owned.
+        if (!removed && restoredHere && !restoring) { restoredHere = false; restore.textContent = 'Restore Purchases'; }
+        restore.style.display = removed && !restoredHere ? 'none' : '';
+        restore.disabled = restoring || removed;
       }
       function action(button, fn) {
         return function (e) {
@@ -417,7 +630,16 @@
         };
       }
       buy.onclick = action(buy, api.purchaseRemoveAds);
-      restore.onclick = action(restore, api.restorePurchases);
+      restore.onclick = function (e) {
+        e.stopPropagation();
+        if (restoring) return;
+        restoring = true; restore.textContent = 'Restoring…'; render();
+        api.restorePurchases().then(function (ok) {
+          restoredHere = ok;
+          restore.textContent = api.restoreMessage() || (ok ? RESTORE_TEXT.restored : RESTORE_TEXT.none);
+        }, function () { restore.textContent = RESTORE_TEXT.store; })
+          .then(function () { restoring = false; render(); });
+      };
       wrap.appendChild(buy); wrap.appendChild(restore);
       if (IS_NATIVE) wrap.appendChild(privacy);
       if (IS_NATIVE && /^https:\/\//.test(C.privacyUrl || '')) {
@@ -432,7 +654,9 @@
   };
 
   window.Monetization = api;
-  if (ACC) ACC.onChange(function () { setRemoved(ACC.hasClaim(SKU)); });
+  // Account changes (refresh, login, logout, a new guest after a 401) recompute ownership and, on
+  // phones, reconcile Apple's entitlements into the new account's claims.
+  if (ACC) ACC.onChange(function () { sync(); if (adapter.reconcile) adapter.reconcile(); });
   document.documentElement.classList.toggle('mz-no-ads', removed);
   adapter.init().then(function () { if (!IS_NATIVE && bannerWanted && !removed) adapter.showBanner(); });
 })();

@@ -224,9 +224,21 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
       }
       if (existing) {
         if (existing.gameId !== gameId || existing.sku !== sku) throw new HttpError(409, 'different game or product', 'invalid_receipt');
-        if (existing.acct && existing.acct !== acc.id) throw new HttpError(409, 'purchase belongs to another account: log in to it', 'claimed_elsewhere');
+        if (existing.acct && existing.acct !== acc.id) {
+          // The caller holds a receipt the store just verified, so it is the purchaser. A guest
+          // (temp) owner is a phone that reinstalled or was replaced: nobody can log into it again,
+          // so the claim moves to the receipt holder. A registered owner keeps it (log in instead).
+          const owner = await account(existing.acct);
+          if (owner && owner.kind !== 'temp') throw new HttpError(409, 'purchase belongs to another account: log in to it', 'claimed_elsewhere');
+          if (!owns) {
+            // Conditional on the guest still owning it, so two phones racing can't both take it.
+            try { await store.update(existing.pk, { acct: acc.id, grantedAt: now(), raw: v.raw }, [], { ifAcct: existing.acct }); }
+            catch (e) { if (conflict(e)) throw new HttpError(409, 'Purchase was not linked. Refresh and retry.', 'claimed_elsewhere'); throw e; }
+            Object.assign(existing, { acct: acc.id });
+          }
+        }
         // Ownerless (its account was deleted, or a duplicate on merge): the purchaser re-claims it.
-        if (!existing.acct && !owns) await setOwner(existing, acc.id, { grantedAt: now(), raw: v.raw });
+        else if (!existing.acct && !owns) await setOwner(existing, acc.id, { grantedAt: now(), raw: v.raw });
       }
       const current = await me(dev, { add: existing ? [existing] : [] });
       if (!current.claims.some((c) => c.gameId === gameId && c.sku === sku))

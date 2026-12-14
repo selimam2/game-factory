@@ -99,28 +99,4 @@ assert.throws(()=>eligible(report,manifest,Buffer.from('changed')),/differs/);
 assert.throws(()=>eligible({...report,failed:1},manifest,bytes),/QA/);
 eligible(report,manifest,bytes);
 console.log('14 native adapter simulations and 6 signing checks passed');
-
-if(Number(process.versions.node.split('.')[0])>=22){
-  const {stripTypeScriptTypes}=await import('node:module');
-  if(stripTypeScriptTypes){
-    const fn=readFileSync('backend/supabase/functions/accounts/index.ts','utf8');
-    const js=stripTypeScriptTypes(fn.slice(fn.indexOf('async function refreshOwnership'),fn.indexOf('// ------------------------------------------------------------------ routes')));
-    for(const mode of ['valid','revoked','offline','recent']){
-      const changes=[];
-      const row={sku:'remove_ads',transaction_id:'order',game_id:'demo',store:'google_play',raw:{purchaseToken:'token',checked:mode==='recent'?Date.now():0}};
-      const db={from:()=>({select:()=>({eq:()=>[row]}),update:x=>({match:m=>changes.push([x,m])})})};
-      class HttpError extends Error {}
-      const verifyGooglePlay=async()=>{
-        if(mode==='offline')throw Error('network');
-        if(mode==='revoked')throw Object.assign(new HttpError(),{code:'revoked'});
-        return {transactionId:'order',raw:{checked:Date.now()}};
-      };
-      const refresh=runInNewContext(js+';refreshOwnership',{db,verifyGooglePlay,HttpError,must:r=>r,console:{warn(){}}});
-      await refresh('account');
-      assert.equal(changes.length,['revoked','valid'].includes(mode)?1:0);
-      if(changes.length)assert.equal(changes[0][1].account_id,'account');
-      if(mode==='revoked')assert.equal(changes[0][0].account_id,null);
-    }
-    console.log('4 store refresh checks passed');
-  }
-}
+// Store refresh checks for the production backend live in test/accounts-lambda.js.

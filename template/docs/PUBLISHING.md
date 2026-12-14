@@ -32,7 +32,7 @@ The signer checks the recorded assessment and SHA-256, then asks for the key pas
 
 ## iOS
 
-If the Apple record has a different identifier from Android, set iosBundleId in store.json. The CI checkout applies it before generating the Xcode project. Set the iOS mapping in Supabase GAME_APPS to the same identifier.
+If the Apple record has a different identifier from Android, set iosBundleId in store.json. The CI checkout applies it before generating the Xcode project. Set the iOS mapping in the backend game_apps Terraform variable (backend/aws/terraform) to the same identifier.
 
 For a physical iPhone, select **iPhone sideload (unsigned IPA)** on main in Codemagic. Download App-unsigned.ipa and sign it for your phone locally. This workflow never uploads to Apple. The simulator ZIP is for macOS Simulator only. When diagnosing a failure, start with the first error in the xcode-device.log or xcode-simulator.log artifact.
 

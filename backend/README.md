@@ -1,4 +1,4 @@
-# Accounts & claims backend (Supabase)
+# Accounts & claims backend (AWS Lambda + DynamoDB)
 
 One backend for **all** your games. It stores who owns what:
 
@@ -8,15 +8,15 @@ account                     ──1:n── devices  (phones)
 ```
 
 - First launch: the phone calls `POST /devices` and silently gets a **temp** account plus a secret device token.
-- **Register** (`/account/register`): the same account becomes `registered` (Supabase Auth user), so its claims are kept.
+- **Register** (`/account/register`): the same account becomes `registered` (email + scrypt password hash), so its claims are kept.
 - **Log in** on another phone (`/account/login`): that phone moves to the registered account. The claims of its old temp account are merged in (no duplicates), and the empty temp account is deleted.
 - **Purchases**: the phone sends the store receipt to `POST /claims`. The function verifies it with Google Play or the App Store **server-side**, then writes the claim. Each store transaction can belong to only one account (`409 claimed_elsewhere` otherwise).
 - **Log out** gives the phone a fresh temp account. **Unlink** removes another phone. **Delete account** (required by Apple) removes the account and its phones. Its claims become ownerless, and the purchaser can re-claim them with the same receipt.
-- Clients never read the tables directly: RLS is on with no policies, and only the Edge Function (service role) touches data.
+- Clients never touch the table directly: only the Lambda's IAM role can read or write it.
 
 The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`, data in `data/accounts.json`) so previews and playtests work offline. See it in the dashboard under **Accounts & claims (dev)**.
 
-## API (`/functions/v1/accounts/v1`)
+## API (`<function url>/v1`)
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | POST | `/devices` | none | `{platform, name}` | `{deviceToken, me}` |
@@ -30,24 +30,49 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
 
+## Layout
+```
+backend/aws/lambda/      index.mjs (Function URL handler), core.mjs (API logic), dynamo.mjs (storage), verify.mjs (Apple/Google)
+backend/aws/terraform/   DynamoDB table, Lambda + public Function URL, IAM role, log group, Secrets Manager secret
+test/accounts-lambda.js  the API scenarios on an in-memory DynamoDB stand-in (fresh and lagging index) + store checks
+```
+No npm dependencies: the AWS SDK v3 ships with the `nodejs22.x` runtime.
+
+DynamoDB items (partition key `pk`; sparse GSI `byAccount` on `acct` + `gsk`):
+
+| pk | holds |
+|---|---|
+| `ACC#<id>` | account: kind, email, password hash |
+| `EMAIL#<email>` | unique email → account (conditional put) |
+| `TOK#<sha256(device token)>` | device, `acct` = owning account |
+| `CLM#<store>#<transaction id>` | claim; `acct` removed when ownerless, so a receipt can't be reused by anyone else |
+
+## Cost
+On-demand DynamoDB + Lambda + a Function URL (free). At indie-game traffic this sits in the AWS free tier, apart from Secrets Manager (about $0.40/month). `reserved_concurrency` (default 10) caps how much the public URL can ever run at once.
+
 ## Deploy (about 15 minutes)
-1. Create a project at supabase.com (the free tier is fine). Use the Supabase CLI with `npx supabase login`. Prefix subsequent CLI commands with `npx` when using that installation.
-2. From this folder, run `supabase init` if config.toml is absent, then `supabase link --project-ref <ref>`, then `supabase db push` (creates the tables).
-3. Secrets:
+1. State: an S3 bucket for Terraform state (versioning + encryption on).
+2. From `backend/aws/terraform`:
    ```
-   supabase secrets set GAME_APPS='{"<gameId>":{"android":"com.factorygames.x","ios":"com.factorygames.x"}}'
-   supabase secrets set GOOGLE_SERVICE_ACCOUNT_JSON="$(cat service-account.json)"
-   supabase secrets set APPLE_ISSUER_ID=... APPLE_KEY_ID=... APPLE_PRIVATE_KEY="$(cat AuthKey_XXXX.p8)"
+   terraform init -backend-config="bucket=<state-bucket>" -backend-config="key=game-factory/accounts.tfstate" \
+     -backend-config="region=ca-central-1" -backend-config="use_lockfile=true" -backend-config="encrypt=true"
+   terraform plan
+   terraform apply
    ```
-   `gameId` is each game's slug (in `www/src/accounts.config.js`). For Google, create a service account in Google Cloud, invite it in Play Console → Users & permissions, and grant "View financial data". For Apple: App Store Connect → Users and Access → Integrations → In-App Purchase key.
-4. `supabase functions deploy accounts --no-verify-jwt` (phones authenticate with device tokens, not Supabase JWTs).
-5. Supabase dashboard → Authentication → Providers → Email: decide whether to require email confirmation. The function creates users with `email_confirm: false`, so turn confirmations off, or add a confirm-email flow.
-6. In each game set `apiBase` in `www/src/accounts.config.js` to `https://<ref>.supabase.co/functions/v1/accounts/v1`.
+3. Store credentials: Terraform creates the secret `game-factory-accounts/store-credentials` with `{}`. Put the real JSON in it out of band, so keys never enter Terraform state:
+   ```
+   aws secretsmanager put-secret-value --secret-id game-factory-accounts/store-credentials --secret-string file://store-credentials.json
+   ```
+   with `{"APPLE_ISSUER_ID": "...", "APPLE_KEY_ID": "...", "APPLE_PRIVATE_KEY": "<.p8 contents>", "GOOGLE_SERVICE_ACCOUNT_JSON": {...}}`.
+   - Apple: App Store Connect → Users and Access → Integrations → **In-App Purchase** key (not the App Store Connect API key). The issuer ID is the same.
+   - Google: a Google Cloud service account invited in Play Console → Users & permissions with "View financial data". Leave it out until the game is on Google Play; Android claims are then refused with `server_config`.
+   - The Lambda reads the secret on cold start. After changing it, run `aws lambda update-function-configuration --function-name game-factory-accounts --description "reload $(date +%s)"` to force fresh instances.
+4. Add each published game to the `game_apps` variable (gameId → iOS bundle id / Android package) and apply.
+5. In each game set `apiBase` in `www/src/accounts.config.js` to `terraform output -raw api_base`.
 
-For a staging project you can `supabase secrets set ALLOW_DEV_RECEIPTS=true` so simulated purchases work there. Never set it in production.
+Staging: deploy a second copy with `-var name=game-factory-accounts-staging -var allow_dev_receipts=true` (and its own state key) to accept simulated purchases. Never set it in production.
 
-> Status: the dev backend is covered by `npm test`. The Supabase function implements the same contract but hasn't been run against live Supabase, Google Play or App Store credentials yet. Test it with a staging project and license-tester / sandbox purchases before launch.
-
+> Status: the API logic is covered by `npm test`, including DynamoDB's eventually consistent index. It hasn't run against live AWS, App Store or Google Play yet. Smoke-test it (README API table) and make a TestFlight sandbox purchase before launch.
 
 ## Ownership refresh
-For new purchases, the server keeps the Google purchase token or Apple transaction ID in the private claims table. Treat this data as sensitive. On the next online account refresh after 24 hours, recheck the store. Only an explicit cancellation or revocation removes ownership. A provider error preserves the current entitlement. Legacy Google claims without tokens need a fresh validation before periodic checks are possible. This is refresh-based, not immediate push notification delivery. Test store outages, refunds and repurchases on staging. Merge game-apps.json into the shared GAME_APPS map, preserving other titles.
+For new purchases, the server keeps the Google purchase token or Apple transaction ID in the private claims table. Treat this data as sensitive. On the next online account refresh after 24 hours, recheck the store. Only an explicit cancellation or revocation removes ownership. A provider error preserves the current entitlement. Legacy Google claims without tokens need a fresh validation before periodic checks are possible. This is refresh-based, not immediate push notification delivery. Test store outages, refunds and repurchases on staging. Add each game to the shared `game_apps` Terraform variable, preserving other titles.

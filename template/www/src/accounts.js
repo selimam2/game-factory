@@ -92,6 +92,26 @@
       gameId = gameId || CFG.gameId;
       return !!(me && me.claims && me.claims.some(function (c) { return c.gameId === gameId && c.sku === sku; }));
     },
+    /**
+     * Leaderboards. Keeps this account's best score on `board` (e.g. 'daily:2026-12-20' or 'endless').
+     * Resolves {board, name, score, rank, total}; the server gives each player a generated nickname.
+     */
+    submitScore: function (board, score) {
+      if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
+      return ensureDevice().then(function () {
+        return call('POST', '/scores', { gameId: CFG.gameId, board: board, score: score });
+      }).then(function (r) {
+        if (me && me.account && r && r.name && me.account.name !== r.name) { me.account.name = r.name; save(K_ME, me); }
+        return r;
+      });
+    },
+    /** Top scores of `board` plus the caller's standing: {board, total, top: [{rank, name, score, me}], me: {rank, name, score} | null}. */
+    leaderboard: function (board) {
+      if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
+      return ensureDevice().then(function () {
+        return call('GET', '/scores/' + encodeURIComponent(CFG.gameId) + '/' + encodeURIComponent(board));
+      });
+    },
     /** Send a store receipt; the server verifies it and grants the claim. Resolves with `me`. */
     submitClaim: function (sku, store, receipt) {
       return ensureDevice().then(function () {

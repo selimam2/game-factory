@@ -8,6 +8,8 @@
 //   TOK#<sha256(token)>   device    {id, acct, gsk: DEV#<id>, platform, name, createdAt, lastSeen}
 //   CLM#<store>#<txn>     claim     {acct?, gsk: CLM#..., gameId, sku, store, transactionId, raw, grantedAt}
 //                         acct is removed when ownerless, so a store transaction can never be reused by someone else.
+//   SCR#<game>#<board>#<acct>  best score {acct, gsk: SCR#<game>#<board>, lb: <game>#<board>, lbs: score, name}
+//                         GSI "leaderboard" on lb + lbs (number) ranks a board.
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
@@ -19,6 +21,26 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 const newId = (p) => p + '_' + randomBytes(12).toString('base64url');
 const now = () => new Date().toISOString();
 const DAY = 86400000;
+const conflict = (e) => e?.name === 'ConditionalCheckFailedException';
+
+// Players get a generated nickname on their first score: no free text to moderate, no personal data.
+const ADJ = ['Neon', 'Swift', 'Lucky', 'Brave', 'Cosmic', 'Electric', 'Silent', 'Turbo', 'Pixel', 'Crimson',
+  'Golden', 'Frost', 'Shadow', 'Solar', 'Lunar', 'Rapid', 'Bright', 'Wild', 'Hyper', 'Mystic'];
+const NOUN = ['Fox', 'Comet', 'Tiger', 'Falcon', 'Otter', 'Wolf', 'Panda', 'Raven', 'Lynx', 'Orca',
+  'Gecko', 'Bolt', 'Spark', 'Nova', 'Drift', 'Pulse', 'Echo', 'Viper', 'Koala', 'Badger'];
+export function nickname() { const r = randomBytes(3); return ADJ[r[0] % ADJ.length] + NOUN[r[1] % NOUN.length] + (10 + (r[2] % 90)); }
+
+// Boards: "endless", "daily:2026-12-20", ... A daily board only takes scores within a day of the
+// server's UTC date, which covers every timezone's local date (UTC-12 to UTC+14).
+const BOARD = /^[a-z0-9_-]{1,20}(:[a-z0-9_-]{1,20})?$/;
+export const MAX_SCORE = 10000000, TOP = 20;
+export function checkBoard(board, nowMs, forWrite) {
+  if (typeof board !== 'string' || !BOARD.test(board)) throw new HttpError(400, 'invalid board', 'bad_request');
+  if (!board.startsWith('daily:')) return;
+  const m = /^daily:(\d{4}-\d{2}-\d{2})$/.exec(board), t = m ? Date.parse(m[1] + 'T00:00:00Z') : NaN;
+  if (isNaN(t)) throw new HttpError(400, 'invalid board', 'bad_request');
+  if (forWrite && Math.abs(t - Math.floor(nowMs / DAY) * DAY) > DAY) throw new HttpError(400, 'this daily board is closed', 'board_closed');
+}
 
 async function hashPw(pw) {
   const salt = randomBytes(16);
@@ -36,9 +58,11 @@ async function checkPw(pw, stored) {
  *               put with ifAbsent rejects with {code:'exists'} when the item exists.
  * @param verify {app_store(gameId, sku, receipt), google_play(gameId, sku, receipt)} -> {transactionId, raw}
  *               throw HttpError(402, ..., 'revoked') for refunded/canceled purchases.
- * @param opts   {allowDevReceipts}
+ * @param opts   {allowDevReceipts, games: gameIds accepted for scores (null = any), clock: () => ms}
+ * Leaderboard storage: store.top(lb, limit) -> items by lbs desc; store.countAbove(lb, score) -> count with lbs > score.
+ * update(..., {ifBelow: n}) only writes when the item's lbs < n.
  */
-export function createAccounts({ store, verify, allowDevReceipts = false, log = console }) {
+export function createAccounts({ store, verify, allowDevReceipts = false, games = null, clock = Date.now, log = console }) {
   async function newAccount() {
     const a = { pk: 'ACC#' + newId('acc'), kind: 'temp', email: null, createdAt: now() };
     a.id = a.pk.slice(4);
@@ -61,7 +85,7 @@ export function createAccounts({ store, verify, allowDevReceipts = false, log = 
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const claims = settle(await store.byAccount(acc.id, 'CLM#'), acc.id, add.filter((i) => i.gsk?.startsWith('CLM#')), drop);
     return {
-      account: { id: acc.id, kind: acc.kind, email: acc.email ?? null },
+      account: { id: acc.id, kind: acc.kind, email: acc.email ?? null, name: acc.name ?? null },
       devices: devices.map((d) => ({ id: d.id, platform: d.platform, name: d.name, lastSeen: d.lastSeen, current: d.id === dev.id })),
       claims: claims.map(({ gameId, sku, store: s, grantedAt }) => ({ gameId, sku, store: s, grantedAt })),
     };
@@ -85,6 +109,30 @@ export function createAccounts({ store, verify, allowDevReceipts = false, log = 
   }
   const disown = (claim) => store.update(claim.pk, {}, ['acct'], { ifExists: true });
 
+  async function ensureName(acc) {
+    if (acc.name) return acc.name;
+    acc.name = nickname();
+    await store.update(acc.pk, { name: acc.name }, [], { ifExists: true });
+    return acc.name;
+  }
+  const scorePk = (gameId, board, acctId) => 'SCR#' + gameId + '#' + board + '#' + acctId;
+  // Keeps the account's best score on a board. Returns the stored best.
+  async function writeBest(gameId, board, acc, score) {
+    const pk = scorePk(gameId, board, acc.id), at = now();
+    try {
+      await store.put({ pk, acct: acc.id, gsk: 'SCR#' + gameId + '#' + board, lb: gameId + '#' + board, lbs: score, name: acc.name, gameId, board, at }, { ifAbsent: true });
+      return score;
+    } catch (e) { if (e.code !== 'exists') throw e; }
+    try { await store.update(pk, { lbs: score, name: acc.name, at }, [], { ifBelow: score }); return score; }
+    catch (e) { if (!conflict(e)) throw e; return (await store.get(pk))?.lbs ?? score; }
+  }
+  // Competition ranking: 1 + the number of strictly higher scores. The board index is eventually
+  // consistent, so the count is clamped to include the caller's own fresh score.
+  async function standing(lb, score) {
+    const above = await store.countAbove(lb, score), total = await store.countAbove(lb, -1);
+    return { rank: above + 1, total: Math.max(total, above + 1) };
+  }
+
   // Moves claims of a temp account into target; duplicates become ownerless (receipt stays reserved).
   async function mergeTempInto(fromId, targetId, skipDevicePk) {
     const from = await account(fromId);
@@ -96,6 +144,17 @@ export function createAccounts({ store, verify, allowDevReceipts = false, log = 
       const key = c.gameId + '#' + c.sku;
       if (owned.has(key)) await disown(c);
       else { await setOwner(c, targetId); owned.add(key); moved.push(c); }
+    }
+    // Scores follow the player; the better score wins where both played the same board.
+    const temp = await store.byAccount(fromId, 'SCR#');
+    if (temp.length) {
+      const target = await account(targetId), theirs = new Map((await store.byAccount(targetId, 'SCR#')).map((x) => [x.gsk, x.lbs]));
+      await ensureName(target);
+      for (const x of temp) {
+        if (x.acct !== fromId) continue;
+        if (!(theirs.get(x.gsk) >= x.lbs)) await writeBest(x.gameId, x.board, target, x.lbs);
+        await store.del(x.pk);
+      }
     }
     // Index lag can still list the phone that just left: ignore it.
     if (!(await store.byAccount(fromId, 'DEV#')).some((d) => d.pk !== skipDevicePk)) await store.del(from.pk);
@@ -201,6 +260,33 @@ export function createAccounts({ store, verify, allowDevReceipts = false, log = 
       return me(dev);
     }
 
+    if (method === 'POST' && path === '/scores') {
+      const { gameId, board, score } = body;
+      if (typeof gameId !== 'string' || !/^[\w-]{1,64}$/.test(gameId) || (games && !games.includes(gameId))) throw new HttpError(400, 'unknown game', 'unknown_game');
+      checkBoard(board, clock(), true);
+      if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
+      await ensureName(acc);
+      const best = await writeBest(gameId, board, acc, score);
+      return { board, name: acc.name, score: best, ...(await standing(gameId + '#' + board, best)) };
+    }
+
+    const sm = path.match(/^\/scores\/([\w-]{1,64})\/([^/]{1,60})$/);
+    if (method === 'GET' && sm) {
+      const gameId = sm[1], board = decodeURIComponent(sm[2]), lb = gameId + '#' + board;
+      checkBoard(board, clock(), false);
+      const top = await store.top(lb, TOP);
+      const mine = await store.get(scorePk(gameId, board, acc.id));
+      let rank = 0;
+      const rows = top.map((x, i) => {
+        if (i === 0 || x.lbs !== top[i - 1].lbs) rank = i + 1;
+        return { rank, name: x.name, score: x.lbs, me: x.acct === acc.id };
+      });
+      const meRow = mine && mine.acct === acc.id ? { name: mine.name, score: mine.lbs, ...(await standing(lb, mine.lbs)) } : null;
+      const total = Math.max((await store.countAbove(lb, -1)), rows.length, meRow ? meRow.total : 0);
+      if (meRow) delete meRow.total;
+      return { board, total, top: rows, me: meRow };
+    }
+
     const m = path.match(/^\/devices\/([\w-]+)$/);
     if (method === 'DELETE' && m) {
       if (m[1] === dev.id) throw new HttpError(400, 'use logout for this phone', 'bad_request');
@@ -214,6 +300,7 @@ export function createAccounts({ store, verify, allowDevReceipts = false, log = 
       for (const d of await store.byAccount(acc.id, 'DEV#')) await store.del(d.pk);
       // Claims become ownerless; only someone holding the store receipt (the purchaser) can re-claim them.
       for (const c of await store.byAccount(acc.id, 'CLM#')) await disown(c);
+      for (const x of await store.byAccount(acc.id, 'SCR#')) await store.del(x.pk);
       if (acc.email) await store.del('EMAIL#' + acc.email);
       await store.del(acc.pk);
       return { deleted: true };

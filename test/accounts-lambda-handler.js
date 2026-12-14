@@ -35,6 +35,7 @@ try {
         if ((m = /^attribute_not_exists\\((\\w+)\\)$/.exec(c))) return !item || item[m[1]] === undefined;
         if ((m = /^attribute_exists\\((\\w+)\\)$/.exec(c))) return !!item && item[m[1]] !== undefined;
         if ((m = /^(#\\w+) = (:\\w+)$/.exec(c))) return !!item && item[names[m[1]]] === values[m[2]];
+        if ((m = /^(#\\w+) < (:\\w+)$/.exec(c))) return !!item && item[names[m[1]]] < values[m[2]];
         throw new Error('unsupported condition ' + c);
       });
     }
@@ -56,6 +57,12 @@ try {
         }
         for (const n of (m[2] || '').split(', ').filter(Boolean)) { assert(n in names, 'remove ' + n); delete next[names[n]]; }
         table.set(i.Key.pk, next); return {};
+      }
+      if (c.name === 'Query' && i.IndexName === 'leaderboard') {
+        const v = i.ExpressionAttributeValues, rows = [...table.values()].filter((x) => x.lb === v[':l']);
+        if (i.KeyConditionExpression === 'lb = :l AND lbs > :s') { assert(i.Select === 'COUNT', 'count'); return { Count: rows.filter((x) => x.lbs > v[':s']).length }; }
+        assert(i.KeyConditionExpression === 'lb = :l' && i.ScanIndexForward === false, 'top query shape');
+        return { Items: rows.sort((a, b) => b.lbs - a.lbs).slice(0, i.Limit).map(clone) };
       }
       if (c.name === 'Query') {
         assert(i.IndexName === 'byAccount' && i.KeyConditionExpression === 'acct = :a AND begins_with(gsk, :p)', 'query shape');
@@ -88,6 +95,13 @@ try {
   assert.equal(r.status, 409); ok('duplicate email blocked by conditional put');
   r = await call('POST', '/v1/account/login', { email: 'x@y.z', password: 'password1' }, t2);
   assert.equal(r.body.devices.length, 2); assert.equal(r.body.claims.length, 1); ok('login moves the phone');
+  const today = 'daily:' + new Date().toISOString().slice(0, 10);
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 50 }, t1);
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rank, 1);
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 40 }, t1); assert.equal(r.body.score, 50);
+  r = await call('POST', '/v1/scores', { gameId: 'nope', board: today, score: 1 }, t1); assert.equal(r.body.code, 'unknown_game');
+  r = await call('GET', '/v1/scores/g/' + encodeURIComponent(today), null, t2);
+  assert.equal(r.body.top[0].score, 50); assert.equal(r.body.total, 1); ok('scores: conditional best-score update, top query, count query, GAME_APPS gate');
   r = await call('DELETE', '/v1/account', null, t1);
   assert.equal(r.body.deleted, true);
   const claim = globalThis.__table.get('CLM#dev#dev:a');

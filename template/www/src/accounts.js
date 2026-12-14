@@ -18,7 +18,9 @@
   var cap = window.Capacitor;
   var IS_NATIVE = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
   var base = CFG.apiBase;
-  if (base === 'auto') base = IS_NATIVE || location.protocol === 'file:' ? null : location.origin + '/acct/v1';
+  // 'auto': phones use the deployed backend (nativeApiBase); browser previews use the factory's dev backend,
+  // so previews and tests never touch production; file:// pages have no backend.
+  if (base === 'auto') base = IS_NATIVE ? (CFG.nativeApiBase || null) : location.protocol === 'file:' ? null : location.origin + '/acct/v1';
   var ENABLED = !!base;
   var K_TOKEN = 'acct.token', K_ME = 'acct.me';
 

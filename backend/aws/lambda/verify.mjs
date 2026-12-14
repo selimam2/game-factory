@@ -36,8 +36,10 @@ export function createVerifier(cfg, fetchImpl = fetch) {
     const path = `/inApps/v1/transactions/${encodeURIComponent(receipt.transactionId)}`;
     const get = (host) => fetchImpl(host + path, { headers: { Authorization: `Bearer ${token}` } });
     // Production first; TestFlight and sandbox purchases only exist in the sandbox environment.
+    // Production answers 401 (not 404) for an app that is not released yet, so try sandbox then too.
+    // A key that is actually wrong is refused by sandbox as well and still ends as store_error.
     let r = await get('https://api.storekit.apple.com');
-    if (r.status === 404) r = await get('https://api.storekit-sandbox.apple.com');
+    if (r.status === 404 || r.status === 401) r = await get('https://api.storekit-sandbox.apple.com');
     if (r.status === 404 || r.status === 400) throw new HttpError(402, 'transaction not found', 'invalid_receipt');
     if (!r.ok) throw new HttpError(502, `app store ${r.status}`, 'store_error');
     const { signedTransactionInfo } = await r.json();

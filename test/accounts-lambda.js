@@ -151,14 +151,16 @@ async function stores() {
     assert.ok(ok, alg + ' signature verifies');
     return JSON.parse(Buffer.from(p, 'base64url').toString());
   };
+  let appleProdStatus = 404;
   let txn = { bundleId: 'com.samielimam.gimflip', productId: 'remove_ads', transactionId: '42', originalTransactionId: '41' };
   const fakeFetch = async (url, opts = {}) => {
     calls.push(url);
     const res = (status, body) => ({ status, ok: status < 300, json: async () => body });
-    if (url.startsWith('https://api.storekit.apple.com')) return res(404, {});
+    if (url.startsWith('https://api.storekit.apple.com')) return res(appleProdStatus, {});
     if (url.startsWith('https://api.storekit-sandbox.apple.com')) {
       const claims = checkJwt(opts.headers.Authorization.slice(7), createPublicKey(ec.privateKey), 'ES256');
       assert.equal(claims.bid, 'com.samielimam.gimflip'); assert.equal(claims.aud, 'appstoreconnect-v1'); assert.equal(claims.iss, 'issuer');
+      if (url.endsWith('/401401')) return res(401, {});
       return url.endsWith('/404404') ? res(404, {}) : res(200, { signedTransactionInfo: jws(txn) });
     }
     if (url === 'https://oauth2.googleapis.com/token') {
@@ -183,6 +185,12 @@ async function stores() {
   let r = await v.app_store('g', 'remove_ads', { transactionId: '42' });
   assert.equal(r.transactionId, '41'); assert.equal(calls.length, 2); ok('Apple: ES256 token, production then sandbox, original transaction id');
   await assert.rejects(v.app_store('g', 'remove_ads', { transactionId: '404404' }), (e) => e.code === 'invalid_receipt'); ok('Apple: unknown transaction rejected');
+  appleProdStatus = 401; calls.length = 0;
+  r = await v.app_store('g', 'remove_ads', { transactionId: '42' });
+  assert.equal(r.transactionId, '41'); assert.equal(calls.length, 2); ok('Apple: unreleased app (production 401) falls back to sandbox');
+  await assert.rejects(v.app_store('g', 'remove_ads', { transactionId: '404404' }), (e) => e.code === 'invalid_receipt'); ok('Apple: unreleased app, unknown transaction rejected');
+  await assert.rejects(v.app_store('g', 'remove_ads', { transactionId: '401401' }), (e) => e.code === 'store_error'); ok('Apple: key refused by both environments is a store error, not a grant');
+  appleProdStatus = 404;
   await assert.rejects(v.app_store('g', 'remove_ads', { transactionId: '../x' }), (e) => e.code === 'bad_request'); ok('Apple: malformed transaction id rejected');
   await assert.rejects(v.app_store('other', 'remove_ads', { transactionId: '1' }), (e) => e.code === 'unknown_game'); ok('Apple: unknown game rejected');
   txn = { ...txn, productId: 'coins' };

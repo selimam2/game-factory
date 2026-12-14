@@ -157,6 +157,21 @@
     function settlePurchase(ok) {
       if (pendingPurchase) pendingPurchase(!!ok);
     }
+    // Personalized ads (MONETIZATION_CONFIG.personalizedAds): on iOS only after the player allows
+    // tracking in Apple's App Tracking Transparency prompt; on Android Google's consent (UMP) decides.
+    // Everyone else gets non-personalized ads (npa).
+    var personalized = false;
+    async function trackingPermission() {
+      personalized = false;
+      if (!C.personalizedAds) return;
+      if (PLATFORM !== 'ios') { personalized = true; return; }
+      if (!AdMob.trackingAuthorizationStatus || !AdMob.requestTrackingAuthorization) return;
+      try {
+        var t = await AdMob.trackingAuthorizationStatus();
+        if (t && t.status === 'notDetermined') { await AdMob.requestTrackingAuthorization(); t = await AdMob.trackingAuthorizationStatus(); }
+        personalized = !!t && t.status === 'authorized';
+      } catch (e) { personalized = false; }
+    }
     async function consent(reopen) {
       canShow = false;
       if (!AdMob) return;
@@ -173,6 +188,7 @@
           info = await AdMob.showConsentForm();
         privacyRequired = info.privacyOptionsRequirementStatus === 'REQUIRED';
         if (info.canRequestAds === true) {
+          await trackingPermission(); // Apple's prompt once, after Google's consent and before any ad request
           await AdMob.initialize({ initializeForTesting: false });
           canShow = true;
         }
@@ -307,7 +323,7 @@
       privacy: function () { return consent(true); },
       showBanner: function () {
         if (!canShow || !bannerWanted || removed || !AdMob || !ids.banner) return Promise.resolve();
-        return AdMob.showBanner({ adId: ids.banner, npa: true, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0 })
+        return AdMob.showBanner({ adId: ids.banner, npa: !personalized, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0 })
           .then(function () { document.documentElement.style.setProperty('--mz-banner-h', '60px'); })
           .catch(function (e) { console.warn('[mz] banner', e); });
       },
@@ -318,7 +334,7 @@
       },
       showInterstitial: function () {
         if (!canShow || removed || !AdMob || !ids.interstitial) return Promise.resolve();
-        return AdMob.prepareInterstitial({ adId: ids.interstitial, npa: true })
+        return AdMob.prepareInterstitial({ adId: ids.interstitial, npa: !personalized })
           .then(function () { return AdMob.showInterstitial(); })
           .catch(function (e) { console.warn('[mz] interstitial', e); });
       },

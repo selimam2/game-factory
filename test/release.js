@@ -108,3 +108,37 @@ console.log('12 native adapter simulations and 6 signing checks passed');
   rmSync(dir,{recursive:true,force:true});
   console.log('Accounts backend preflight checks passed');
 }
+
+// Personalized ads: Apple's tracking prompt (ATT) decides on iOS; off by default.
+{
+  async function ads(os, personalizedAds, att) {
+    const log = [], calls = { ask: 0 };
+    let status = att === 'unknown' ? 'notDetermined' : att;
+    const AdMob = {
+      requestConsentInfo: async () => ({ status: 'OBTAINED', canRequestAds: true, privacyOptionsRequirementStatus: 'NOT_REQUIRED' }),
+      showConsentForm: async () => ({}), initialize: async () => { log.push('init:' + status); },
+      trackingAuthorizationStatus: async () => ({ status }),
+      requestTrackingAuthorization: async () => { calls.ask++; status = att === 'unknown' ? 'authorized' : status; },
+      showBanner: async (o) => { log.push('banner npa=' + o.npa); }, hideBanner: async () => {},
+      prepareInterstitial: async (o) => { log.push('inter npa=' + o.npa); }, showInterstitial: async () => {},
+    };
+    const window = { Capacitor: { isNativePlatform: () => true, getPlatform: () => os, Plugins: { AdMob } },
+      MONETIZATION_CONFIG: { removeAdsProductId: 'remove_ads', personalizedAds, admob: { [os]: { banner: 'b', interstitial: 'i' } } } };
+    runInNewContext(source, { window, location: { search: '' }, console: { warn() {}, error: console.error },
+      document: { documentElement: { classList: { toggle() {} }, style: { setProperty() {} } } }, setTimeout: (fn, n) => setTimeout(fn, n).unref(), clearTimeout });
+    const m = window.Monetization;
+    await m.showBanner(); await pause(); await pause();
+    await m.maybeShowInterstitial();
+    return { log, asked: calls.ask };
+  }
+  let r = await ads('ios', true, 'unknown');
+  assert.equal(r.asked, 1); assert.ok(r.log.includes('banner npa=false') && r.log.includes('inter npa=false'), r.log.join());
+  assert.ok(r.log.indexOf('init:authorized') >= 0, 'prompt answered before AdMob initializes');
+  r = await ads('ios', true, 'denied');
+  assert.equal(r.asked, 0); assert.ok(r.log.includes('banner npa=true'), r.log.join());
+  r = await ads('ios', false, 'unknown');
+  assert.equal(r.asked, 0); assert.ok(r.log.includes('banner npa=true'), r.log.join());
+  r = await ads('android', true, 'notDetermined');
+  assert.equal(r.asked, 0); assert.ok(r.log.includes('banner npa=false'), r.log.join());
+  console.log('Personalized ads: ATT asked once on iOS, personalized only when allowed, off by default');
+}

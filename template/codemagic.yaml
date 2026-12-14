@@ -114,6 +114,12 @@ definitions:
           /usr/libexec/PlistBuddy -c "Delete :GADApplicationIdentifier" "$PLIST" 2>/dev/null || true
           /usr/libexec/PlistBuddy -c "Add :GADApplicationIdentifier string $ADMOB_IOS_APP_ID" "$PLIST"
         fi
+        # Personalized ads (monetization.config.js personalizedAds: true): Apple's tracking prompt text and
+        # Google's SKAdNetwork id, so ad networks can attribute installs.
+        if grep -Eq "personalizedAds:[[:space:]]*true" www/src/monetization.config.js; then
+          plutil -replace NSUserTrackingUsageDescription -string "Allow tracking to see ads that match your interests. The game stays free and works the same either way." "$PLIST"
+          plutil -replace SKAdNetworkItems -json '[{"SKAdNetworkIdentifier":"cstr6suwn9.skadnetwork"}]' "$PLIST"
+        fi
         # SDK 27 requires scene-based launch. Keep the existing Capacitor storyboard.
         python3 - "$PLIST" <<'PY'
         import pathlib, plistlib, sys

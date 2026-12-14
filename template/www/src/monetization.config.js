@@ -8,6 +8,10 @@ window.MONETIZATION_CONFIG = {
   // One non-consumable in-app product. Create it in Google Play Console and
   // App Store Connect with this exact id and set its price to $0.99 there.
   removeAdsProductId: 'remove_ads',
+  // Personalized ads: iOS shows Apple's tracking prompt (App Tracking Transparency) and personalizes only
+  // when the player allows it; the iOS build then adds NSUserTrackingUsageDescription and SKAdNetwork ids.
+  // Declare tracking in App Store Connect's App Privacy when this is on.
+  personalizedAds: false,
   removeAdsPriceLabel: '$0.99', // fallback label; the real localized price comes from the store
 
   // Interstitial frequency cap: at most one every N game overs, and never

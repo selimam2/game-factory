@@ -21,6 +21,9 @@
   // 'auto': phones use the deployed backend (nativeApiBase); browser previews use the factory's dev backend,
   // so previews and tests never touch production; file:// pages have no backend.
   if (base === 'auto') base = IS_NATIVE ? (CFG.nativeApiBase || null) : location.protocol === 'file:' ? null : location.origin + '/acct/v1';
+  // Automated browsers (Playwright, WebDriver) that stub a native platform must never reach the
+  // production backend: no guest accounts or scores from test runs. Real phones never set this.
+  if (IS_NATIVE && navigator.webdriver) base = null;
   var ENABLED = !!base;
   var K_TOKEN = 'acct.token', K_ME = 'acct.me';
 

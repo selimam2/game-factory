@@ -36,6 +36,28 @@ definitions:
       name: Create and sync the iOS project
       script: |
         set -eo pipefail
+        # iOS-only checkout. Use StoreKit 2 without loading a second Cordova observer.
+        npm install --no-save --ignore-scripts --no-audit --no-fund capacitor-plugin-cdv-purchase@13.20.1
+        node <<'NODE'
+        const fs = require('node:fs');
+        const pkg = require('./package.json');
+        const plugin = 'capacitor-plugin-cdv-purchase';
+        const root = 'node_modules/' + plugin;
+        if (require('./' + root + '/package.json').version !== '13.20.1') throw Error('Unexpected purchase plugin');
+        delete pkg.dependencies['cordova-plugin-purchase'];
+        pkg.dependencies[plugin] = '13.20.1';
+        fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2));
+        const index = 'www/index.html';
+        const html = fs.readFileSync(index, 'utf8');
+        const anchor = '<script src="src/monetization.js"></script>';
+        if (!html.includes(anchor)) throw Error('Missing purchase entrypoint');
+        const scripts = ['capacitor-plugin.js','store.js'].map(name => {
+          fs.copyFileSync(root + '/www/' + name, 'www/src/ios-' + name);
+          return '<script src="src/ios-' + name + '"></script>';
+        });
+        if (!html.includes('src/ios-store.js')) fs.writeFileSync(index, html.replace(anchor, scripts.join('\n') + '\n' + anchor));
+        NODE
+        node scripts/test-ios-store.cjs
         [ -d ios ] || npx cap add ios
         sdk=$(xcrun --sdk iphoneos --show-sdk-version)
         if [ "$(echo "$sdk" | cut -d. -f1)" -lt 27 ]; then
@@ -63,6 +85,14 @@ definitions:
         const updated = src.replace(target, (match, prefix, version) =>
           parseInt(version, 10) < 15 ? prefix + '15.0' : match);
         if (updated !== src) fs.writeFileSync(file, updated);
+        NODE
+        node <<'NODE'
+        const plugins = require('./ios/App/App/capacitor.config.json').packageClassList || [];
+        if (!plugins.includes('PurchasePlugin')) throw Error('Missing native StoreKit 2 plugin');
+        const fs = require('node:fs');
+        const legacy = 'ios/App/App/public/cordova_plugins.js';
+        if (fs.existsSync(legacy) && fs.readFileSync(legacy,'utf8').includes('cordova-plugin-purchase'))
+          throw Error('Legacy purchase plugin still linked');
         NODE
     - &plist
       name: Prepare branded assets and AdMob configuration

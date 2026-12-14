@@ -165,7 +165,7 @@
         timer = setTimeout(function () { resolve(null); }, ms);
       })]).finally(function () { clearTimeout(timer); });
     }
-    var purchaseIssue = '', refresh = null, nextRefresh = 0;
+    var storeProblem = '', purchaseIssue = '', refresh = null, nextRefresh = 0;
     async function availableOffer(store) {
       function lookup() {
         var product = store.get(C.removeAdsProductId);
@@ -178,7 +178,8 @@
         nextRefresh = Date.now() + 15000;
         var interval = store.minTimeBetweenUpdates;
         if (typeof interval === 'number') store.minTimeBetweenUpdates = 0;
-        refresh = bounded(Promise.resolve().then(function () { return store.update(); }), 8000)
+        refresh = bounded(Promise.resolve().then(function () { return store.update(); }).then(function () { return true; }), 8000)
+          .then(function (ok) { if (!ok) storeProblem = 'Store timed out'; })
           .finally(function () {
             if (typeof interval === 'number') store.minTimeBetweenUpdates = interval;
             refresh = null;
@@ -238,7 +239,15 @@
             console.warn('[mz] store error', e && e.message);
             if (pendingPurchase) { pendingPurchase(false); pendingPurchase = null; }
           });
-          store.initialize([platform]).then(function () { resolve(store); }, function () { resolve(null); });
+          store.initialize([platform]).then(function (errors) {
+            var error = errors && errors[0];
+            if (error && CP.ErrorCode) {
+              if (error.code === CP.ErrorCode.INVALID_PRODUCT_ID) storeProblem = 'Product not listed';
+              else if (error.code === CP.ErrorCode.SETUP) storeProblem = 'Store setup failed';
+              else storeProblem = 'Store lookup failed';
+            }
+            resolve(store);
+          }, function () { resolve(null); });
         }
         go();
       });
@@ -278,9 +287,16 @@
         purchaseIssue = '';
         return initStore().then(async function (store) {
           if (!store) { purchaseIssue = 'Store unavailable · retry'; return false; }
+          if (PLATFORM === 'ios' && window.CdvPurchaseCapacitor) {
+            var plugin = cap.Plugins.PurchasePlugin;
+            if (!plugin) { purchaseIssue = 'Store plugin missing'; return false; }
+            var permission = await bounded(plugin.canMakePayments(), 5000);
+            if (!permission) { purchaseIssue = 'Store timed out · retry'; return false; }
+            if (!permission.canMakePayments) { purchaseIssue = 'Purchases restricted'; return false; }
+          }
           var offer = await availableOffer(store);
           if (removed) return true;
-          if (!offer) { purchaseIssue = 'Item unavailable · retry'; return false; }
+          if (!offer) { purchaseIssue = (storeProblem || 'Item unavailable') + ' · retry'; return false; }
           return new Promise(function (resolve) {
             if (pendingPurchase) return resolve(false);
             var done = function (ok) {

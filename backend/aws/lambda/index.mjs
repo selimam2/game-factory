@@ -21,13 +21,15 @@ async function init() {
     s = JSON.parse(r.SecretString || '{}');
   }
   const google = s.GOOGLE_SERVICE_ACCOUNT_JSON;
+  const gameApps = JSON.parse(process.env.GAME_APPS || '{}');
   const verify = createVerifier({
-    gameApps: JSON.parse(process.env.GAME_APPS || '{}'),
+    gameApps,
     apple: { issuerId: s.APPLE_ISSUER_ID, keyId: s.APPLE_KEY_ID, privateKey: s.APPLE_PRIVATE_KEY },
     googleServiceAccount: typeof google === 'string' && google ? JSON.parse(google) : google || null,
   });
   return createAccounts({
     store: dynamoStore(process.env.TABLE_NAME),
+    games: Object.keys(gameApps), // scores only for configured games
     verify,
     allowDevReceipts: process.env.ALLOW_DEV_RECEIPTS === 'true',
   });

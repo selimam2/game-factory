@@ -27,8 +27,18 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 | POST | `/account/logout` | device | | `me` |
 | DELETE | `/devices/:id` | device | | `me` |
 | DELETE | `/account` | device | | `{deleted: true}` |
+| POST | `/scores` | device | `{gameId, board, score}` | `{board, name, score, rank, total}`: keeps the account's **best** score (**first** score on `daily:` boards) |
+| GET | `/scores/:gameId/:board` | device | | `{board, total, top: [{rank, name, score, me}], me}` (top 20) |
 
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
+
+### Leaderboards
+- A board is any name like `endless` or `daily:2026-12-20`; each game's boards are separate. Ranking is competition style (ties share a rank).
+- A `daily:<date>` board only takes scores within one day of the server's UTC date. That covers every timezone's local date, and old boards close for new scores but stay readable.
+- On their first score, players get a generated nickname (e.g. `NeonFox42`), shown in `me.account.name`. There's no free text, so nothing to moderate.
+- Daily boards are one attempt per day: the **first** score stands, including when logging in merges a guest account's scores. Other boards keep the best. Deleting an account deletes its scores.
+- The Lambda only accepts scores for games listed in `game_apps`; the dev backend accepts any.
+- Scores are trusted from the client. A cheater can post an inflated score; see the game's daily-challenge TODO for run validation.
 
 ## Layout
 ```
@@ -46,6 +56,7 @@ DynamoDB items (partition key `pk`; sparse GSI `byAccount` on `acct` + `gsk`):
 | `EMAIL#<email>` | unique email → account (conditional put) |
 | `TOK#<sha256(device token)>` | device, `acct` = owning account |
 | `CLM#<store>#<transaction id>` | claim; `acct` removed when ownerless, so a receipt can't be reused by anyone else |
+| `SCR#<game>#<board>#<account>` | best score; GSI `leaderboard` (`lb` = `<game>#<board>`, `lbs` = score) ranks a board |
 
 ## Cost
 On-demand DynamoDB + Lambda + a Function URL (free). At indie-game traffic this sits in the AWS free tier, apart from Secrets Manager (about $0.40/month). `reserved_concurrency` (default 10) caps how much the public URL can ever run at once.

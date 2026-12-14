@@ -18,7 +18,9 @@
   var cap = window.Capacitor;
   var IS_NATIVE = !!(cap && cap.isNativePlatform && cap.isNativePlatform());
   var base = CFG.apiBase;
-  if (base === 'auto') base = IS_NATIVE || location.protocol === 'file:' ? null : location.origin + '/acct/v1';
+  // 'auto': phones use the deployed backend (nativeApiBase); browser previews use the factory's dev backend,
+  // so previews and tests never touch production; file:// pages have no backend.
+  if (base === 'auto') base = IS_NATIVE ? (CFG.nativeApiBase || null) : location.protocol === 'file:' ? null : location.origin + '/acct/v1';
   var ENABLED = !!base;
   var K_TOKEN = 'acct.token', K_ME = 'acct.me';
 
@@ -91,6 +93,26 @@
     hasClaim: function (sku, gameId) {
       gameId = gameId || CFG.gameId;
       return !!(me && me.claims && me.claims.some(function (c) { return c.gameId === gameId && c.sku === sku; }));
+    },
+    /**
+     * Leaderboards. Keeps this account's best score on `board` (e.g. 'daily:2026-12-20' or 'endless').
+     * Resolves {board, name, score, rank, total}; the server gives each player a generated nickname.
+     */
+    submitScore: function (board, score) {
+      if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
+      return ensureDevice().then(function () {
+        return call('POST', '/scores', { gameId: CFG.gameId, board: board, score: score });
+      }).then(function (r) {
+        if (me && me.account && r && r.name && me.account.name !== r.name) { me.account.name = r.name; save(K_ME, me); }
+        return r;
+      });
+    },
+    /** Top scores of `board` plus the caller's standing: {board, total, top: [{rank, name, score, me}], me: {rank, name, score} | null}. */
+    leaderboard: function (board) {
+      if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
+      return ensureDevice().then(function () {
+        return call('GET', '/scores/' + encodeURIComponent(CFG.gameId) + '/' + encodeURIComponent(board));
+      });
     },
     /** Send a store receipt; the server verifies it and grants the claim. Resolves with `me`. */
     submitClaim: function (sku, store, receipt) {

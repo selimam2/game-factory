@@ -7,6 +7,10 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, createPublicKey, verify as cverify } from 'node:crypto';
 import { createAccounts, HttpError } from '../backend/aws/lambda/core.mjs';
 import { createVerifier } from '../backend/aws/lambda/verify.mjs';
+import { createDevAccounts } from '../lib/accounts-dev.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const ok = (m) => console.log('  ✓ ' + m);
 const clone = (o) => structuredClone(o);
@@ -22,10 +26,12 @@ function memoryStore({ lag }) {
       items.set(item.pk, clone(item));
       if (!lag) index = items;
     },
-    async update(pk, set = {}, remove = [], { ifExists = false, ifAcct } = {}) {
+    async update(pk, set = {}, remove = [], { ifExists = false, ifAcct, ifBelow } = {}) {
       const cur = items.get(pk);
-      if ((ifExists || ifAcct !== undefined) && !cur) throw Object.assign(new Error('condition'), { name: 'ConditionalCheckFailedException' });
-      if (ifAcct !== undefined && cur.acct !== ifAcct) throw Object.assign(new Error('condition'), { name: 'ConditionalCheckFailedException' });
+      const fail = () => Object.assign(new Error('condition'), { name: 'ConditionalCheckFailedException' });
+      if ((ifExists || ifAcct !== undefined || ifBelow !== undefined) && !cur) throw fail();
+      if (ifAcct !== undefined && cur.acct !== ifAcct) throw fail();
+      if (ifBelow !== undefined && !(cur.lbs < ifBelow)) throw fail();
       const next = { ...(cur || { pk }), ...clone(set) };
       for (const k of remove) delete next[k];
       items.set(pk, next);
@@ -35,6 +41,10 @@ function memoryStore({ lag }) {
     async byAccount(acct, prefix) {
       return [...index.values()].filter((i) => i.acct === acct && i.gsk?.startsWith(prefix)).map(clone);
     },
+    async top(lb, limit) {
+      return [...index.values()].filter((i) => i.lb === lb).sort((a, b) => b.lbs - a.lbs).slice(0, limit).map(clone);
+    },
+    async countAbove(lb, score) { return [...index.values()].filter((i) => i.lb === lb && i.lbs > score).length; },
     // Called between requests: the index catches up.
     settle() { index = new Map([...items].map(([k, v]) => [k, clone(v)])); },
   };
@@ -137,6 +147,70 @@ async function scenarios(lag) {
   r = await call(p4.deviceToken, 'GET', '/nope'); assert.equal(r.status, 404); ok('unknown route is 404');
 }
 
+// impl: 'lambda' (core on the in-memory DynamoDB stand-in) or 'dev' (lib/accounts-dev.js, used by previews).
+async function leaderboards(lag, impl = 'lambda') {
+  const store = memoryStore({ lag });
+  let nowMs = Date.parse('2026-12-20T15:00:00Z');
+  const devDir = impl === 'dev' ? mkdtempSync(join(tmpdir(), 'acct-dev-')) : null;
+  const A = impl === 'dev'
+    ? createDevAccounts(join(devDir, 'acc.json'), { clock: () => nowMs })
+    : createAccounts({ store, verify: {}, games: ['g'], clock: () => nowMs, log: { warn() {}, error() {} } });
+  const call = async (tok, m, p, b) => { const r = await A.handle(m, p, tok ? { authorization: 'Bearer ' + tok } : {}, b); store.settle(); return r; };
+  const phone = async () => (await call(null, 'POST', '/devices', { platform: 'ios' })).body.deviceToken;
+  const post = (tok, score, board = 'daily:2026-12-20', gameId = 'g') => call(tok, 'POST', '/scores', { gameId, board, score });
+  const board = (tok, b = 'daily:2026-12-20') => call(tok, 'GET', '/scores/g/' + encodeURIComponent(b));
+  const tag = lag ? ' (lagging index)' : '';
+
+  const a = await phone(), b = await phone(), c = await phone();
+  let r = await post(a, 120);
+  assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rank, 1); assert.equal(r.body.total, 1);
+  assert.match(r.body.name, /^[A-Z][a-z]+[A-Z][a-z]+\d{2}$/); ok('first score: rank 1 of 1 and a generated nickname' + tag);
+  const nameA = r.body.name;
+  assert.equal((await call(a, 'GET', '/me')).body.account.name, nameA); ok('nickname is on the account');
+  r = await post(b, 300); assert.equal(r.body.rank, 1);
+  r = await post(c, 120); assert.equal(r.body.rank, 2); ok('ties share a rank (competition ranking)' + tag);
+  r = await post(a, 400); assert.equal(r.body.score, 120); assert.equal(r.body.rank, 2); ok('daily board: the first score stands, a replay can\'t raise it' + tag);
+  r = await post(a, 70, 'endless'); r = await post(a, 50, 'endless'); assert.equal(r.body.score, 70); ok('a lower score never replaces the best');
+  r = await post(a, 90, 'endless'); assert.equal(r.body.score, 90); ok('a higher score replaces the best on other boards' + tag);
+  r = await board(c);
+  assert.deepEqual(r.body.top.map((x) => [x.rank, x.score, x.me]), [[1, 300, false], [2, 120, false], [2, 120, true]]);
+  assert.equal(r.body.top.find((x) => !x.me && x.score === 120).name, nameA); assert.deepEqual([r.body.me.rank, r.body.me.score], [2, 120]); assert.equal(r.body.total, 3);
+  ok('board lists the top scores with the caller marked');
+  const d = await phone();
+  r = await board(d); assert.equal(r.body.me, null); assert.equal(r.body.total, 3); ok('a player without a score sees the board and no rank');
+
+  for (const [body, code] of [
+    [{ gameId: 'g', board: 'daily:2026-12-22', score: 1 }, 'board_closed'],
+    [{ gameId: 'g', board: 'daily:2026-12-18', score: 1 }, 'board_closed'],
+    [{ gameId: 'g', board: 'daily:2026-13-40', score: 1 }, 'bad_request'],
+    [{ gameId: 'g', board: 'Bad Board', score: 1 }, 'bad_request'],
+    ...(impl === 'dev' ? [] : [[{ gameId: 'other', board: 'endless', score: 1 }, 'unknown_game']]), // dev accepts any game
+    [{ gameId: 'g', board: 'endless', score: 1.5 }, 'bad_request'],
+    [{ gameId: 'g', board: 'endless', score: -1 }, 'bad_request'],
+    [{ gameId: 'g', board: 'endless', score: 1e9 }, 'bad_request'],
+  ]) { r = await call(d, 'POST', '/scores', body); assert.equal(r.body.code, code, JSON.stringify(body)); }
+  ok('rejects closed or malformed boards, unknown games and invalid scores');
+  r = await post(d, 10, 'daily:2026-12-21'); assert.equal(r.status, 200); ok('tomorrow\'s board is open (timezones ahead of UTC)');
+  r = await post(d, 10, 'daily:2026-12-19'); assert.equal(r.status, 200); ok('yesterday\'s board is open (timezones behind UTC)');
+
+  // Login merges a temp account's scores into the registered one, keeping the better score.
+  await call(a, 'POST', '/account/register', { email: 'lb@x.com', password: 'password1' });
+  const e = await phone();
+  await post(e, 999); await post(e, 77, 'endless');
+  r = await call(e, 'POST', '/account/login', { email: 'lb@x.com', password: 'password1' });
+  assert.equal(r.status, 200);
+  r = await board(e);
+  assert.deepEqual([r.body.me.score, r.body.me.name, r.body.total], [120, nameA, 3]); ok('login merge: on a daily board the account\'s own score stands, under its name' + tag);
+  r = await board(e, 'endless'); assert.equal(r.body.me.score, 90); ok('merge keeps the better endless score');
+
+  r = await call(a, 'DELETE', '/account');
+  r = await board(b); assert.equal(r.body.total, 2); assert.ok(!r.body.top.some((x) => x.name === nameA)); ok('deleting an account removes its scores' + tag);
+  nowMs += 3 * 86400000;
+  r = await post(b, 1); assert.equal(r.body.code, 'board_closed'); ok('old daily boards close for new scores');
+  r = await board(b); assert.equal(r.status, 200); ok('old boards can still be read');
+  if (devDir) rmSync(devDir, { recursive: true, force: true });
+}
+
 async function stores() {
   const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -204,5 +278,9 @@ async function stores() {
 console.log('Lambda accounts backend');
 await scenarios(false);
 await scenarios(true);
+await leaderboards(false);
+await leaderboards(true);
+console.log('Dev backend (previews) leaderboard parity');
+await leaderboards(false, 'dev');
 await stores();
 console.log('Lambda accounts checks passed');

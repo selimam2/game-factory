@@ -37,6 +37,14 @@ resource "aws_dynamodb_table" "accounts" {
     name = "gsk"
     type = "S"
   }
+  attribute {
+    name = "lb"
+    type = "S"
+  }
+  attribute {
+    name = "lbs"
+    type = "N"
+  }
 
   # Sparse index: devices and owned claims of an account. Ownerless claims drop out.
   global_secondary_index {
@@ -44,6 +52,15 @@ resource "aws_dynamodb_table" "accounts" {
     hash_key        = "acct"
     range_key       = "gsk"
     projection_type = "ALL"
+  }
+
+  # Leaderboards: one board per partition (<gameId>#<board>), sorted by score.
+  global_secondary_index {
+    name            = "leaderboard"
+    hash_key        = "lb"
+    range_key       = "lbs"
+    projection_type = "INCLUDE"
+    non_key_attributes = ["name", "acct"]
   }
 
   point_in_time_recovery { enabled = true }
@@ -87,7 +104,7 @@ resource "aws_iam_role_policy" "lambda" {
       {
         Effect   = "Allow"
         Action   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query"]
-        Resource = [aws_dynamodb_table.accounts.arn, "${aws_dynamodb_table.accounts.arn}/index/byAccount"]
+        Resource = [aws_dynamodb_table.accounts.arn, "${aws_dynamodb_table.accounts.arn}/index/byAccount", "${aws_dynamodb_table.accounts.arn}/index/leaderboard"]
       },
       {
         Effect   = "Allow"

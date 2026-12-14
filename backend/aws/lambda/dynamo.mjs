@@ -17,7 +17,7 @@ export function dynamoStore(table, client = new DynamoDBClient({})) {
         throw e;
       }
     },
-    async update(pk, set = {}, remove = [], { ifExists = false, ifAcct } = {}) {
+    async update(pk, set = {}, remove = [], { ifExists = false, ifAcct, ifBelow } = {}) {
       const names = {}, values = {}, sets = [], rems = [];
       Object.entries(set).forEach(([k, v], i) => { names['#s' + i] = k; values[':s' + i] = v; sets.push(`#s${i} = :s${i}`); });
       remove.forEach((k, i) => { names['#r' + i] = k; rems.push('#r' + i); });
@@ -25,6 +25,7 @@ export function dynamoStore(table, client = new DynamoDBClient({})) {
       const cond = [];
       if (ifExists) cond.push('attribute_exists(pk)');
       if (ifAcct !== undefined) { names['#acct'] = 'acct'; values[':acct'] = ifAcct; cond.push('#acct = :acct'); }
+      if (ifBelow !== undefined) { names['#lbs'] = 'lbs'; values[':below'] = ifBelow; cond.push('#lbs < :below'); }
       await doc.send(new UpdateCommand({
         TableName: table, Key: { pk },
         UpdateExpression: [sets.length ? 'SET ' + sets.join(', ') : '', rems.length ? 'REMOVE ' + rems.join(', ') : ''].filter(Boolean).join(' '),
@@ -50,6 +51,26 @@ export function dynamoStore(table, client = new DynamoDBClient({})) {
         ExclusiveStartKey = r.LastEvaluatedKey;
       } while (ExclusiveStartKey);
       return out;
+    },
+    // Leaderboard GSI: highest scores first.
+    async top(lb, limit) {
+      const r = await doc.send(new QueryCommand({
+        TableName: table, IndexName: 'leaderboard', ScanIndexForward: false, Limit: limit,
+        KeyConditionExpression: 'lb = :l', ExpressionAttributeValues: { ':l': lb },
+      }));
+      return r.Items || [];
+    },
+    async countAbove(lb, score) {
+      let n = 0, ExclusiveStartKey;
+      do {
+        const r = await doc.send(new QueryCommand({
+          TableName: table, IndexName: 'leaderboard', Select: 'COUNT', ExclusiveStartKey,
+          KeyConditionExpression: 'lb = :l AND lbs > :s', ExpressionAttributeValues: { ':l': lb, ':s': score },
+        }));
+        n += r.Count || 0;
+        ExclusiveStartKey = r.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+      return n;
     },
   };
 }

@@ -50,6 +50,15 @@ export function checkBoard(board, nowMs, forWrite) {
   if (isNaN(t)) throw new HttpError(400, 'invalid board', 'bad_request');
   if (forWrite && Math.abs(t - Math.floor(nowMs / DAY) * DAY) > DAY) throw new HttpError(400, 'this daily board is closed', 'board_closed');
 }
+/**
+ * Is the board current: endless-style boards always are; a daily board only while it still takes
+ * scores (its date within a day of the server's UTC date, i.e. "today" somewhere). Renames on
+ * sign-up or login only touch current boards: closed days are history and keep the name they had.
+ */
+export function isCurrent(board, nowMs) {
+  if (!board.startsWith('daily:')) return true;
+  try { checkBoard(board, nowMs, true); return true; } catch { return false; }
+}
 // Daily boards are one attempt per day: the first score stands. Other boards keep the best.
 export const firstWins = (board) => board.startsWith('daily:');
 /** When a score was achieved, UTC ISO. Phones may report it for scores queued offline: up to 48 h ago. */
@@ -139,10 +148,11 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
     if (acc.name !== want) { acc.name = want; await store.update(acc.pk, { name: want }, [], { ifExists: true }); }
     return acc.name;
   }
-  // Promotion is a find-and-replace of the account's name on its leaderboard rows.
+  // Promotion is a find-and-replace of the account's name on its current boards only (see isCurrent):
+  // past days keep the name they were played under, like the archived copies.
   async function renameScores(acctId, name) {
     for (const x of await store.byAccount(acctId, 'SCR#'))
-      if (x.acct === acctId && x.name !== name) await store.update(x.pk, { name }, [], { ifExists: true }).catch(() => {});
+      if (x.acct === acctId && x.name !== name && isCurrent(x.board, clock())) await store.update(x.pk, { name }, [], { ifExists: true }).catch(() => {});
   }
   const scorePk = (gameId, board, acctId) => 'SCR#' + gameId + '#' + board + '#' + acctId;
   // Keeps the account's best score on a board (or the first, with firstOnly). Returns the stored score.
@@ -167,8 +177,8 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
     return { rank: above + 1, total: Math.max(total, above + 1) };
   }
 
-  // Login on a guest phone: the guest's scores join the account under the account's name (see
-  // guestWins for boards both played), then the guest is deleted once no phone uses it.
+  // Login on a guest phone: the guest's scores join the account (see guestWins for boards both
+  // played), under the account's name on current boards; then the guest is deleted once no phone uses it.
   async function mergeGuestInto(fromId, target, skipDevicePk) {
     const from = await account(fromId);
     if (!from || from.kind !== 'temp' || fromId === target.id) return;
@@ -178,7 +188,7 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
       const pk = scorePk(x.gameId, x.board, target.id);
       const t = await store.get(pk);
       if (guestWins(x.board, { score: x.lbs, at: x.at || '' }, t && { score: t.lbs, at: t.at || '' }))
-        await store.put({ ...x, pk, acct: target.id, name });
+        await store.put({ ...x, pk, acct: target.id, name: isCurrent(x.board, clock()) ? name : x.name });
       await store.del(x.pk);
     }
     for (const c of await store.byAccount(fromId, 'CLM#')) await store.del(c.pk); // legacy claims

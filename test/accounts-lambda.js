@@ -72,6 +72,10 @@ async function identities(lag, impl) {
   const board = async (tok, b = 'daily:2026-12-20') => (await call(tok, 'GET', '/scores/g/' + encodeURIComponent(b))).body;
 
   const p1 = await phone();
+  // A day the guest played that has closed by the time it signs up: history, never renamed.
+  nowMs = Date.parse('2026-12-17T15:00:00Z');
+  await post(p1.deviceToken, 33, 'daily:2026-12-17');
+  nowMs = Date.parse('2026-12-20T15:00:00Z');
   assert.equal(p1.me.account.kind, 'temp'); assert.match(p1.me.account.name, GUEST); assert.equal(p1.me.account.username, null);
   assert.equal(p1.me.devices.length, 1); ok('a new phone gets a guest account named guest_<hex>' + tag);
   let r = await post(p1.deviceToken, 120);
@@ -90,7 +94,8 @@ async function identities(lag, impl) {
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual([r.body.account.kind, r.body.account.id, r.body.account.username, r.body.account.name], ['registered', p1.me.account.id, 'Neon_Ace', 'Neon_Ace']);
   ok('sign-up promotes the same account to the username' + tag);
-  assert.equal((await board(p1.deviceToken)).top[0].name, 'Neon_Ace'); ok('promotion renames the account\'s leaderboard rows' + tag);
+  assert.equal((await board(p1.deviceToken)).top[0].name, 'Neon_Ace'); ok('promotion renames the account\'s rows on current boards' + tag);
+  assert.equal((await board(p1.deviceToken, 'daily:2026-12-17')).top[0].name, p1.me.account.name); ok('closed days keep the guest name (history is not rewritten)' + tag);
   r = await call(p1.deviceToken, 'POST', '/account/register', { username: 'Other', email: 'b@x.com', password: 'password1' });
   assert.equal(r.body.code, 'already_registered');
 
@@ -114,6 +119,7 @@ async function identities(lag, impl) {
   await post(g1.deviceToken, 70, 'endless');
   await post(p1.deviceToken, 50, 'endless');
   await post(g1.deviceToken, 30, 'daily:2026-12-19');
+  nowMs = Date.parse('2026-12-16T12:00:00Z'); await post(g1.deviceToken, 12, 'daily:2026-12-16'); nowMs = Date.parse('2026-12-20T15:01:00Z');
   r = await call(g1.deviceToken, 'POST', '/account/login', { login: 'a@x.com', password: 'wrong-pass' });
   assert.equal(r.status, 401); assert.equal(r.body.code, 'bad_credentials');
   r = await call(g1.deviceToken, 'POST', '/account/login', { email: 'nobody@x.com', password: 'password1' });
@@ -125,7 +131,9 @@ async function identities(lag, impl) {
   ok('login merge: today\'s board keeps the score achieved first (the later guest score is discarded)' + tag);
   assert.deepEqual((await board(p1.deviceToken, 'endless')).me && [(await board(p1.deviceToken, 'endless')).me.score, (await board(p1.deviceToken, 'endless')).me.name], [70, 'Neon_Ace']);
   ok('login merge: endless keeps the better score, under the username' + tag);
-  assert.equal((await board(p1.deviceToken, 'daily:2026-12-19')).me.name, 'Neon_Ace'); ok('guest scores the account lacked move over renamed' + tag);
+  assert.equal((await board(p1.deviceToken, 'daily:2026-12-19')).me.name, 'Neon_Ace'); ok('guest scores the account lacked move over, renamed on current boards' + tag);
+  b = await board(p1.deviceToken, 'daily:2026-12-16');
+  assert.deepEqual([b.me.score, b.me.name], [12, g1.me.account.name]); ok('a merged score on a closed day keeps the name it was played under' + tag);
   if (impl === 'lambda') { assert.ok(!store.items.has('ACC#' + g1.me.account.id)); ok('the merged guest is deleted' + tag); }
 
   // The guest played first: its earlier score replaces the account's later one (scores queued offline

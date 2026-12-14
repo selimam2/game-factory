@@ -4,7 +4,7 @@
 //                 A URL → every platform uses it. null → no backend: Remove Ads is stored on the phone only.
 //  nativeApiBase: the deployed backend for phones, e.g.
 //                 'https://<id>.lambda-url.<region>.on.aws/v1' (terraform output api_base)
-//  gameId:  this game's id in claims. Keep it stable forever once published.
+//  gameId:  this game's id on leaderboards. Keep it stable forever once published.
 window.ACCOUNTS_CONFIG = {
   apiBase: 'auto',
   nativeApiBase: null,

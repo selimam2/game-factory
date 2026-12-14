@@ -1,14 +1,14 @@
 /*
- * Accounts: claims (entitlements) that an account owns across your games.
+ * Accounts: the player's identity on leaderboards.
  *
- *   account (temp | registered) 1 ── n claims   {gameId, sku}
- *   account                     1 ── n devices  (phones)
+ *   account (guest | registered) 1 ── n devices (phones)
+ *   account                      1 ── n scores
  *
- * Every phone silently gets a temp account on first launch. register() turns
- * that same account into a registered one (claims kept). login() on another
- * phone moves that phone onto the registered account and merges its temp
- * claims. Claims are only ever written by the server after verifying a store
- * receipt.
+ * Every phone silently gets a guest account on first launch, shown on boards as guest_<hex>.
+ * Signing up (username + email + password) promotes that same account: its scores are renamed
+ * to the username. Logging in on a phone moves it onto the registered account and merges the
+ * guest's scores (on a daily board both played, the score achieved later is discarded).
+ * Purchases are not part of accounts: they belong to the phone's App Store / Google Play account.
  *
  * Shared infrastructure: game code must not modify this file.
  */
@@ -28,7 +28,7 @@
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 
   var token = load(K_TOKEN);
-  var me = load(K_ME); // cached {account, devices, claims}; lets entitlements work offline
+  var me = load(K_ME); // cached {account, devices}
   var listeners = [];
   var online = false;
 
@@ -56,7 +56,7 @@
     return (m ? m[1].split(';').slice(0, 2).join(';') : 'Device').slice(0, 60);
   }
 
-  /** Creates a temp account + device on first run. */
+  /** Creates a guest account + device on first run. */
   var connecting;
   function ensureDevice() {
     if (token) return Promise.resolve();
@@ -67,7 +67,7 @@
   }
   function refresh() {
     return ensureDevice().then(function () { return call('GET', '/me'); }).then(setMe).catch(function (e) {
-      if (e.status === 401) { // device was unlinked or account deleted: start fresh as a temp account
+      if (e.status === 401) { // device was unlinked or account deleted: start fresh as a guest
         token = null; save(K_TOKEN, null); setMe(null);
         return ensureDevice().then(function () { return me; });
       }
@@ -86,22 +86,22 @@
     me: function () { return me; },
     account: function () { return me && me.account; },
     isRegistered: function () { return !!(me && me.account && me.account.kind === 'registered'); },
+    /** The name this player shows on leaderboards: the username, or guest_<hex> for guests. */
+    name: function () { return (me && me.account && (me.account.username || me.account.name)) || null; },
     onChange: function (cb) { listeners.push(cb); },
     refresh: refresh,
 
-    /** Does the current account own `sku` for this game (or `gameId`)? Uses the cache when offline. */
-    hasClaim: function (sku, gameId) {
-      gameId = gameId || CFG.gameId;
-      return !!(me && me.claims && me.claims.some(function (c) { return c.gameId === gameId && c.sku === sku; }));
-    },
     /**
-     * Leaderboards. Keeps this account's best score on `board` (e.g. 'daily:2026-12-20' or 'endless').
-     * Resolves {board, name, score, rank, total}; the server gives each player a generated nickname.
+     * Leaderboards. Keeps this account's best score on `board` (e.g. 'daily:2026-12-20' or 'endless');
+     * daily boards keep the first score. `achievedAt` (ms since epoch, optional) is when the score was
+     * set, for scores sent later from an offline queue. Resolves {board, name, score, rank, total}.
      */
-    submitScore: function (board, score) {
+    submitScore: function (board, score, achievedAt) {
       if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
       return ensureDevice().then(function () {
-        return call('POST', '/scores', { gameId: CFG.gameId, board: board, score: score });
+        var body = { gameId: CFG.gameId, board: board, score: score };
+        if (typeof achievedAt === 'number' && isFinite(achievedAt)) body.achievedAt = achievedAt;
+        return call('POST', '/scores', body);
       }).then(function (r) {
         if (me && me.account && r && r.name && me.account.name !== r.name) { me.account.name = r.name; save(K_ME, me); }
         return r;
@@ -114,17 +114,13 @@
         return call('GET', '/scores/' + encodeURIComponent(CFG.gameId) + '/' + encodeURIComponent(board));
       });
     },
-    /** Send a store receipt; the server verifies it and grants the claim. Resolves with `me`. */
-    submitClaim: function (sku, store, receipt) {
-      return ensureDevice().then(function () {
-        return call('POST', '/claims', { gameId: CFG.gameId, sku: sku, store: store, receipt: receipt });
-      }).then(setMe);
+    /** Sign up: promotes this phone's guest account to `username` (3-16 letters, digits or _). */
+    register: function (o) {
+      return ensureDevice().then(function () { return call('POST', '/account/register', { username: o.username, email: o.email, password: o.password }); }).then(setMe);
     },
-    register: function (email, password) {
-      return ensureDevice().then(function () { return call('POST', '/account/register', { email: email, password: password }); }).then(setMe);
-    },
-    login: function (email, password) {
-      return ensureDevice().then(function () { return call('POST', '/account/login', { email: email, password: password }); }).then(setMe);
+    /** Log in with an email or a username. The guest's scores join the account. */
+    login: function (login, password) {
+      return ensureDevice().then(function () { return call('POST', '/account/login', { login: login, password: password }); }).then(setMe);
     },
     logout: function () { return call('POST', '/account/logout').then(setMe); },
     unlinkDevice: function (deviceId) { return call('DELETE', '/devices/' + encodeURIComponent(deviceId)).then(setMe); },
@@ -133,12 +129,12 @@
       return call('DELETE', '/account').then(function () { token = null; save(K_TOKEN, null); setMe(null); return refresh(); });
     },
 
-    /** Adds an "Account" button that opens the account sheet (register / log in / devices / purchases). */
+    /** Adds an account button that opens the account sheet (sign up / log in / phones). */
     mountAccountButton: function (container) {
       if (!ENABLED) return null;
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'acct-btn'; b.setAttribute('data-account', '');
-      function render() { b.textContent = api.isRegistered() ? 'Account: ' + me.account.email : 'Save progress & purchases'; }
+      function render() { b.textContent = api.isRegistered() ? 'Account: ' + api.name() : 'Sign in'; }
       api.onChange(render); render();
       b.onclick = function (e) { e.stopPropagation(); openSheet(); };
       container.appendChild(b);
@@ -177,20 +173,19 @@
       errEl.textContent = '';
       return p.then(render).catch(function (e) {
         errEl.textContent = e.code === 'email_taken' ? 'That email already has an account: log in instead.' :
-          e.code === 'bad_credentials' ? 'Wrong email or password.' : e.message;
+          e.code === 'username_taken' ? 'That username is taken.' :
+          e.code === 'bad_credentials' ? 'Wrong login or password.' : e.message;
       });
     }
     function render() {
       var a = me && me.account;
-      var claims = (me && me.claims) || [];
-      var claimHtml = claims.length ? claims.map(function (c) { return '<div class="row"><span>' + esc(c.gameId) + '</span><span>' + esc(c.sku) + '</span></div>'; }).join('') : '<p class="sub">No purchases yet.</p>';
       if (a && a.kind === 'registered') {
         var devs = (me.devices || []).map(function (d) {
           return '<div class="row"><span>' + esc(d.name || d.platform) + (d.current ? ' <b>(this phone)</b>' : '') + '</span>' +
             (d.current ? '' : '<button data-unlink="' + esc(d.id) + '">Remove</button>') + '</div>';
         }).join('');
-        card.innerHTML = '<h3>' + esc(a.email) + '</h3><p class="sub">Purchases are shared by every phone signed in to this account.</p>' +
-          '<h4>Purchases</h4>' + claimHtml + '<h4>Phones</h4>' + devs +
+        card.innerHTML = '<h3>' + esc(api.name()) + '</h3><p class="sub">' + esc(a.email || '') + ' · your scores show under this name.</p>' +
+          '<h4>Phones</h4>' + devs +
           '<div class="err"></div><button data-logout>Log out of this phone</button><button data-close class="primary">Done</button>' +
           '<button class="danger" data-delete>Delete account</button>';
         var err = card.querySelector('.err');
@@ -205,12 +200,17 @@
         card.querySelectorAll('[data-unlink]').forEach(function (b) { b.onclick = function () { busy(api.unlinkDevice(b.getAttribute('data-unlink')), err); }; });
         return;
       }
-      card.innerHTML = '<div class="tabs"><button data-m="register" class="' + (mode === 'register' ? 'primary' : '') + '">Create account</button>' +
-        '<button data-m="login" class="' + (mode === 'login' ? 'primary' : '') + '">Log in</button></div>' +
-        '<p class="sub" style="margin-top:12px">' + (mode === 'register' ? 'Keep your purchases if you lose or change your phone, and use them on all your phones.' : 'Log in to get your purchases on this phone.') + '</p>' +
-        '<input type="email" placeholder="Email" autocomplete="email" data-email><input type="password" placeholder="Password (8+ characters)" autocomplete="' + (mode === 'register' ? 'new-password' : 'current-password') + '" data-pw>' +
-        '<div class="err"></div><button class="primary" data-go>' + (mode === 'register' ? 'Create account' : 'Log in') + '</button>' +
-        '<h4>Purchases on this phone</h4>' + claimHtml + '<button data-close>Not now</button>' +
+      var reg = mode === 'register';
+      card.innerHTML = '<div class="tabs"><button data-m="register" class="' + (reg ? 'primary' : '') + '">Create account</button>' +
+        '<button data-m="login" class="' + (!reg ? 'primary' : '') + '">Log in</button></div>' +
+        '<p class="sub" style="margin-top:12px">' + (a ? 'You show on leaderboards as <b>' + esc(api.name()) + '</b>. ' : '') +
+        (reg ? 'Pick a username to put your name on the boards and keep your scores on every phone.' : 'Log in to play under your username on this phone.') + '</p>' +
+        (reg ? '<input type="text" placeholder="Username (3-16 letters, digits, _)" autocomplete="username" autocapitalize="off" maxlength="16" data-user>' : '') +
+        '<input type="' + (reg ? 'email' : 'text') + '" placeholder="' + (reg ? 'Email' : 'Email or username') + '" autocomplete="' + (reg ? 'email' : 'username') + '" autocapitalize="off" data-email>' +
+        '<input type="password" placeholder="Password (8+ characters)" autocomplete="' + (reg ? 'new-password' : 'current-password') + '" data-pw>' +
+        '<div class="err"></div><button class="primary" data-go>' + (reg ? 'Create account' : 'Log in') + '</button>' +
+        '<p class="sub" style="margin-top:12px">Purchases belong to your App Store or Google Play account: use Restore Purchases.</p>' +
+        '<button data-close>Not now</button>' +
         (a ? '<button class="danger" data-delete-guest>Delete guest account</button>' : '');
       var err2 = card.querySelector('.err');
       var guestDelete = card.querySelector('[data-delete-guest]');
@@ -224,9 +224,16 @@
       card.querySelector('[data-close]').onclick = function () { o.remove(); };
       card.querySelector('[data-go]').onclick = function () {
         var em = card.querySelector('[data-email]').value.trim(), pw = card.querySelector('[data-pw]').value;
-        if (!/^\S+@\S+\.\S+$/.test(em)) { err2.textContent = 'Enter a valid email.'; return; }
-        if (pw.length < 8) { err2.textContent = 'Password must be at least 8 characters.'; return; }
-        busy(mode === 'register' ? api.register(em, pw) : api.login(em, pw), err2);
+        if (reg) {
+          var un = card.querySelector('[data-user]').value.trim();
+          if (!/^[A-Za-z0-9_]{3,16}$/.test(un)) { err2.textContent = 'Username: 3-16 letters, digits or _.'; return; }
+          if (!/^\S+@\S+\.\S+$/.test(em)) { err2.textContent = 'Enter a valid email.'; return; }
+          if (pw.length < 8) { err2.textContent = 'Password must be at least 8 characters.'; return; }
+          busy(api.register({ username: un, email: em, password: pw }), err2);
+        } else {
+          if (!em) { err2.textContent = 'Enter your email or username.'; return; }
+          busy(api.login(em, pw), err2);
+        }
       };
     }
     render();

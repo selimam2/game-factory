@@ -106,7 +106,7 @@
   <div class="sect">Games</div>
   <div id="games"></div>
   <div class="sect">Backend</div>
-  <div class="game" id="nav-accounts" onclick="go({view:'accounts'})"><span class="dot"></span><span class="nm">Accounts &amp; claims (dev)</span></div>
+  <div class="game" id="nav-accounts" onclick="go({view:'accounts'})"><span class="dot"></span><span class="nm">Accounts &amp; scores (dev)</span></div>
 </aside>
 <main id="main"></main>
 <section class="preview">
@@ -358,15 +358,15 @@ function renderAccounts() {
   if (!a) { $('#main').innerHTML = '<p class="sub">Loading…</p>'; return; }
   const accs = Object.values(a.accounts), devs = Object.values(a.devices);
   $('#main').innerHTML = `
-    <h2>Accounts &amp; claims</h2>
+    <h2>Accounts &amp; scores</h2>
     <p class="sub">Local dev copy of the accounts backend used by previews and playtests. In production this is the AWS Lambda + DynamoDB backend in <code>backend/aws</code>.
-    Model: an <b>account</b> has 1..n <b>claims</b> (game + sku); n <b>phones</b> link to one account; phones get a <b>temp</b> account until the player registers.</p>
+    Model: accounts are leaderboard identities. Every phone gets a <b>guest</b> (guest_&lt;hex&gt;) until the player signs up with a username; n <b>phones</b> link to one account. Purchases belong to the store account, not here.</p>
     <div class="card"><div class="sect" style="margin-top:0">Accounts (${accs.length})</div>
-      <table><tr><th>id</th><th>kind</th><th>email</th><th>phones</th><th>claims</th><th>created</th></tr>
-      ${accs.map((x) => `<tr><td><code>${esc(x.id)}</code></td><td>${x.kind}</td><td>${esc(x.email || '')}</td><td>${devs.filter((d) => d.accountId === x.id).length}</td><td>${a.claims.filter((c) => c.accountId === x.id).map((c) => esc(c.gameId + ' · ' + c.sku)).join('<br>')}</td><td>${ago(x.createdAt)}</td></tr>`).join('')}</table></div>
-    <div class="card"><div class="sect" style="margin-top:0">Claims (${a.claims.length})</div>
-      <table><tr><th>account</th><th>game</th><th>sku</th><th>store</th><th>transaction</th><th>granted</th></tr>
-      ${a.claims.map((c) => `<tr><td><code>${esc(c.accountId || '(released)')}</code></td><td>${esc(c.gameId)}</td><td>${esc(c.sku)}</td><td>${esc(c.store)}</td><td><code>${esc(c.transactionId.slice(0, 28))}</code></td><td>${ago(c.grantedAt)}</td></tr>`).join('')}</table></div>
+      <table><tr><th>id</th><th>kind</th><th>name</th><th>email</th><th>phones</th><th>created</th></tr>
+      ${accs.map((x) => `<tr><td><code>${esc(x.id)}</code></td><td>${x.kind}</td><td>${esc(x.username || x.name || '')}</td><td>${esc(x.email || '')}</td><td>${devs.filter((d) => d.accountId === x.id).length}</td><td>${ago(x.createdAt)}</td></tr>`).join('')}</table></div>
+    <div class="card"><div class="sect" style="margin-top:0">Scores (${(a.scores || []).length})</div>
+      <table><tr><th>game</th><th>board</th><th>name</th><th>score</th><th>achieved (UTC)</th></tr>
+      ${(a.scores || []).slice().sort((x, y) => (y.at || '').localeCompare(x.at || '')).slice(0, 200).map((c) => `<tr><td>${esc(c.gameId)}</td><td>${esc(c.board)}</td><td>${esc(c.name || '')}</td><td>${c.score}</td><td>${esc(c.at || '')}</td></tr>`).join('')}</table></div>
     <div class="card"><div class="sect" style="margin-top:0">Phones (${devs.length})</div>
       <table><tr><th>id</th><th>account</th><th>platform</th><th>name</th><th>last seen</th></tr>
       ${devs.map((d) => `<tr><td><code>${esc(d.id)}</code></td><td><code>${esc(d.accountId)}</code></td><td>${esc(d.platform)}</td><td>${esc(d.name)}</td><td>${ago(d.lastSeen)}</td></tr>`).join('')}</table></div>

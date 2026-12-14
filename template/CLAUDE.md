@@ -23,7 +23,7 @@ It earns money from ads, plus one **$0.99 "Remove Ads"** in-app purchase.
    - Never show ads, or pressure players to buy, during active gameplay. Never interrupt a run.
    - Once "Remove Ads" is bought, no banner and no interstitial ever appear again (the module enforces this; don't work around it).
 5. Starting a run from the menu takes one tap on a button with the `data-play` attribute.
-6. Accounts: `www/src/accounts.js` (`window.Accounts`) is shared infrastructure. **Do not modify it** or `accounts.config.js`. Purchases are claims owned by an account (temp until the player registers; many phones per account). The menu calls `Monetization.mountAccountButton(el)`. Never gate gameplay behind registration.
+6. Accounts: `www/src/accounts.js` (`window.Accounts`) is shared infrastructure. **Do not modify it** or `accounts.config.js`. Accounts are leaderboard identities only: a guest (shown as guest_<hex>) until the player signs up with a username; many phones per account. Purchases are not in accounts: Remove Ads ownership comes from the phone's App Store / Google Play account (`monetization.js`). The menu calls `Monetization.mountAccountButton(el)`. Never gate gameplay behind registration.
 
 ## Quality bar
 Juicy and readable on a small screen: clear goal in 3 seconds, instant restart, increasing difficulty, a persistent best score (`Engine.storage`), sound via `Engine.audio.beep` (muted until first touch), short haptics via `Engine.vibrate`. A run lasts 30 s to 3 min. Steady 60 fps: avoid allocations in hot loops.

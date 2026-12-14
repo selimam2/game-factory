@@ -19,10 +19,9 @@ try {
     writeFileSync(join(d, 'index.js'), src);
   };
   mod('@aws-sdk/client-dynamodb', 'export class DynamoDBClient {}');
-  mod('@aws-sdk/client-secrets-manager', `
-    export class GetSecretValueCommand { constructor(input) { this.input = input; } }
-    export class SecretsManagerClient { async send(c) { globalThis.__secretReads = (globalThis.__secretReads || 0) + 1;
-      return { SecretString: JSON.stringify({ APPLE_ISSUER_ID: 'i' }) }; } }`);
+  mod('@aws-sdk/client-s3', `
+    export class PutObjectCommand { constructor(input) { this.input = input; } }
+    export class S3Client { async send(c) { (globalThis.__s3 = globalThis.__s3 || []).push(c.input); return {}; } }`);
   mod('@aws-sdk/lib-dynamodb', `
     const cmd = (n) => class { constructor(input) { this.name = n; this.input = input; } };
     export const GetCommand = cmd('Get'), PutCommand = cmd('Put'), UpdateCommand = cmd('Update'), DeleteCommand = cmd('Delete'), QueryCommand = cmd('Query');
@@ -75,8 +74,7 @@ try {
 
   process.env.TABLE_NAME = 'tbl';
   process.env.GAME_APPS = JSON.stringify({ g: { ios: 'com.x' } });
-  process.env.STORE_SECRET_ARN = 'arn:secret';
-  process.env.ALLOW_DEV_RECEIPTS = 'true';
+  process.env.ARCHIVE_BUCKET = 'archive-bucket';
   const { handler } = await import(pathToFileURL(join(dir, 'lambda', 'index.mjs')).href);
   const call = async (method, path, body, token) => {
     const r = await handler({ rawPath: path, requestContext: { http: { method } }, headers: token ? { authorization: 'Bearer ' + token } : {}, body: body && JSON.stringify(body) });
@@ -85,35 +83,47 @@ try {
 
   console.log('Lambda handler + DynamoDB adapter');
   let r = await call('POST', '/v1/devices', { platform: 'ios', name: 'iPhone' });
-  assert.equal(r.status, 200); const t1 = r.body.deviceToken; ok('POST /v1/devices creates a temp account');
-  r = await call('POST', '/accounts/v1/claims', { gameId: 'g', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 'a' } }, t1);
-  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1); ok('legacy /accounts/v1 prefix also routes');
-  r = await call('POST', '/v1/account/register', { email: 'x@y.z', password: 'password1' }, t1);
-  assert.equal(r.body.account.kind, 'registered'); ok('register: SET update with conditional email put');
-  r = await call('POST', '/v1/devices', { platform: 'android' }); const t2 = r.body.deviceToken;
-  r = await call('POST', '/v1/account/register', { email: 'X@y.z', password: 'password2' }, t2);
-  assert.equal(r.status, 409); ok('duplicate email blocked by conditional put');
-  r = await call('POST', '/v1/account/login', { email: 'x@y.z', password: 'password1' }, t2);
-  assert.equal(r.body.devices.length, 2); assert.equal(r.body.claims.length, 1); ok('login moves the phone');
+  assert.equal(r.status, 200); assert.match(r.body.me.account.name, /^guest_/); const t1 = r.body.deviceToken; ok('POST /v1/devices creates a guest account');
+  r = await call('POST', '/accounts/v1/claims', { gameId: 'g', sku: 'remove_ads' }, t1);
+  assert.equal(r.status, 410); ok('legacy /accounts/v1 prefix also routes; /claims is gone');
   const today = 'daily:' + new Date().toISOString().slice(0, 10);
   r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 50 }, t1);
   assert.equal(r.status, 200, JSON.stringify(r.body)); assert.equal(r.body.rank, 1);
-  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 90 }, t1); assert.equal(r.body.score, 50);
+  r = await call('POST', '/v1/account/register', { username: 'Hero_1', email: 'x@y.z', password: 'password1' }, t1);
+  assert.equal(r.body.account.kind, 'registered'); assert.equal(r.body.account.name, 'Hero_1');
+  assert.equal(globalThis.__table.get('USER#hero_1').accountId, r.body.account.id); ok('register: conditional username + email puts, SET update');
+  r = await call('POST', '/v1/devices', { platform: 'android' }); const t2 = r.body.deviceToken;
+  r = await call('POST', '/v1/account/register', { username: 'Other', email: 'X@y.z', password: 'password2' }, t2);
+  assert.equal(r.status, 409); assert.ok(!globalThis.__table.has('USER#other')); ok('duplicate email blocked, username released');
+  r = await call('POST', '/v1/account/login', { login: 'HERO_1', password: 'password1' }, t2);
+  assert.equal(r.body.devices.length, 2); ok('login by username moves the phone');
+  r = await call('POST', '/v1/scores', { gameId: 'g', board: today, score: 90 }, t1); assert.equal(r.body.score, 50); assert.equal(r.body.name, 'Hero_1');
   r = await call('POST', '/v1/scores', { gameId: 'g', board: 'endless', score: 10 }, t1);
   r = await call('POST', '/v1/scores', { gameId: 'g', board: 'endless', score: 20 }, t1); assert.equal(r.body.score, 20);
   r = await call('POST', '/v1/scores', { gameId: 'nope', board: today, score: 1 }, t1); assert.equal(r.body.code, 'unknown_game');
   r = await call('GET', '/v1/scores/g/' + encodeURIComponent(today), null, t2);
-  assert.equal(r.body.top[0].score, 50); assert.equal(r.body.total, 1); ok('scores: conditional best-score update, top query, count query, GAME_APPS gate');
+  assert.equal(r.body.top[0].score, 50); assert.equal(r.body.top[0].name, 'Hero_1'); assert.equal(r.body.total, 1);
+  ok('scores: conditional best-score update, top query, count query, GAME_APPS gate, renamed row');
+
+  // Scheduled archive: a board closed three days ago is written to S3 once.
+  const old = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+  globalThis.__table.set('SCR#g#daily:' + old + '#x', { pk: 'SCR#g#daily:' + old + '#x', acct: 'x', gsk: 'SCR#g#daily:' + old, lb: 'g#daily:' + old, lbs: 7, name: 'Old_Timer', at: old + 'T10:00:00.000Z' });
+  r = await handler({ action: 'archive' });
+  assert.deepEqual(r.archived, ['daily/g/' + old + '.json']);
+  const put = globalThis.__s3[0];
+  assert.equal(put.Bucket, 'archive-bucket'); assert.equal(put.Key, 'daily/g/' + old + '.json');
+  assert.deepEqual(JSON.parse(put.Body).rows, [{ rank: 1, name: 'Old_Timer', score: 7, at: old + 'T10:00:00.000Z' }]);
+  r = await handler({ action: 'archive' }); assert.deepEqual(r.archived, []); assert.equal(globalThis.__s3.length, 1);
+  ok('scheduled archive writes closed boards to S3, once');
+
   r = await call('DELETE', '/v1/account', null, t1);
-  assert.equal(r.body.deleted, true);
-  const claim = globalThis.__table.get('CLM#dev#dev:a');
-  assert.ok(claim && claim.acct === undefined); ok('delete account: claim kept but ownerless (REMOVE acct)');
+  assert.equal(r.body.deleted, true); assert.ok(!globalThis.__table.has('USER#hero_1')); assert.ok(!globalThis.__table.has('EMAIL#x@y.z'));
+  ok('delete account frees the username and email');
   r = await call('GET', '/v1/me', null, t2); assert.equal(r.status, 401); ok('deleted account phones are signed out');
   r = await handler({ rawPath: '/v1/devices', requestContext: { http: { method: 'POST' } }, headers: {}, body: '{bad' });
   assert.equal(r.statusCode, 400); ok('invalid JSON is a 400');
   r = await handler({ rawPath: '/v1/devices', requestContext: { http: { method: 'POST' } }, headers: {}, body: 'x'.repeat(20000) });
   assert.equal(r.statusCode, 413); ok('oversized body rejected');
-  assert.equal(globalThis.__secretReads, 1); ok('store secret read once per cold start');
   console.log('Lambda handler checks passed');
 } finally {
   rmSync(dir, { recursive: true, force: true });

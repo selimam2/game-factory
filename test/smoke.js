@@ -1,5 +1,5 @@
 import { chromium } from 'playwright-core';
-// Smoke test without any AI agents: accounts/claims semantics + playtest of the template game.
+// Smoke test without any AI agents: accounts semantics + playtest of the template game.
 // Usage: npm test
 import { spawn } from 'node:child_process';
 import { mkdtempSync, cpSync, rmSync } from 'node:fs';
@@ -15,53 +15,26 @@ const home = mkdtempSync(join(tmpdir(), 'factory-test-'));
 let pass = 0;
 const ok = (name) => { pass++; console.log('  ✓', name); };
 
-// ------------------------------------------------------------ accounts model
+// ------------------------------------------------------------ accounts model (leaderboard identities)
+// Full contract in test/accounts-lambda.js; this is the dev backend the previews use.
 {
   const A = createDevAccounts(join(home, 'acc.json'));
-  const call = (tok, m, p, b) => { const r = A.handle(m, p, tok ? { authorization: 'Bearer ' + tok } : {}, b); return r; };
+  const call = (tok, m, p, b) => A.handle(m, p, tok ? { authorization: 'Bearer ' + tok } : {}, b);
   const phone = () => { const r = call(null, 'POST', '/devices', { platform: 'android', name: 'Pixel' }); assert.equal(r.status, 200); return r.body; };
 
   const p1 = phone();
-  assert.equal(p1.me.account.kind, 'temp'); ok('new phone gets a temp account');
+  assert.equal(p1.me.account.kind, 'temp'); assert.match(p1.me.account.name, /^guest_/); ok('new phone gets a guest account with a guest name');
   let r = call(p1.deviceToken, 'POST', '/claims', { gameId: 'g1', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 't1' } });
-  assert.equal(r.body.claims.length, 1); ok('temp account can own a claim');
-  r = call(p1.deviceToken, 'POST', '/claims', { gameId: 'g1', sku: 'remove_ads', store: 'google_play', receipt: {} });
-  assert.equal(r.status, 400); ok('dev backend rejects unverifiable store receipts');
-  r = call(p1.deviceToken, 'POST', '/account/register', { email: 'A@x.com', password: 'password1' });
-  assert.equal(r.body.account.kind, 'registered'); assert.equal(r.body.account.id, p1.me.account.id); assert.equal(r.body.claims.length, 1);
-  ok('register upgrades the same account and keeps claims');
-
+  assert.equal(r.status, 410); ok('purchases are not stored by accounts');
+  r = call(p1.deviceToken, 'POST', '/account/register', { username: 'Smoke_Test', email: 'A@x.com', password: 'password1' });
+  assert.equal(r.body.account.kind, 'registered'); assert.equal(r.body.account.id, p1.me.account.id); assert.equal(r.body.account.name, 'Smoke_Test');
+  ok('sign-up promotes the same account to its username');
   const p2 = phone();
-  call(p2.deviceToken, 'POST', '/claims', { gameId: 'g2', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 't2' } });
-  call(p2.deviceToken, 'POST', '/claims', { gameId: 'g1', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 't3' } }); // duplicate sku
-  r = call(p2.deviceToken, 'POST', '/account/login', { email: 'a@x.com', password: 'wrong-pass' });
-  assert.equal(r.status, 401); ok('wrong password rejected');
-  r = call(p2.deviceToken, 'POST', '/account/login', { email: 'a@x.com', password: 'password1' });
-  assert.equal(r.body.account.id, p1.me.account.id);
-  assert.deepEqual(r.body.claims.map((c) => c.gameId).sort(), ['g1', 'g2']);
-  assert.equal(r.body.devices.length, 2);
-  ok('login on 2nd phone: n phones → 1 account, temp claims merged without duplicates');
-  assert.ok(!A.dump().accounts[p2.me.account.id]); ok('orphaned temp account removed after merge');
-
-  const p3 = phone();
-  r = call(p3.deviceToken, 'POST', '/claims', { gameId: 'g1', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 't1' } });
-  assert.equal(r.status, 409); ok('a receipt cannot be claimed by a second account');
-
-  const p2dev = A.dump().devices; const p2id = Object.values(p2dev).find((d) => d.accountId === p1.me.account.id && d.id !== p1.me.devices[0].id).id;
-  r = call(p1.deviceToken, 'DELETE', '/devices/' + p2id);
-  assert.equal(r.body.devices.length, 1); assert.equal(call(p2.deviceToken, 'GET', '/me').status, 401);
-  ok('registered user can unlink another phone');
-
-  r = call(p1.deviceToken, 'POST', '/account/logout');
-  assert.equal(r.body.account.kind, 'temp'); assert.equal(r.body.claims.length, 0); ok('logout gives the phone a fresh temp account');
-  r = call(p1.deviceToken, 'POST', '/account/login', { email: 'a@x.com', password: 'password1' });
-  assert.equal(r.body.claims.length, 2); ok('log back in restores claims');
+  r = call(p2.deviceToken, 'POST', '/account/login', { login: 'smoke_test', password: 'password1' });
+  assert.equal(r.body.account.id, p1.me.account.id); assert.equal(r.body.devices.length, 2);
+  assert.ok(!A.dump().accounts[p2.me.account.id]); ok('login on a 2nd phone: n phones → 1 account, the guest is merged and removed');
   r = call(p1.deviceToken, 'DELETE', '/account');
-  assert.equal(r.body.deleted, true); assert.equal(call(p1.deviceToken, 'GET', '/me').status, 401);
-  r = call(phone().deviceToken, 'POST', '/claims', { gameId: 'g1', sku: 'remove_ads', store: 'dev', receipt: { transactionId: 't1' } });
-  assert.equal(r.status, 200); assert.equal(r.body.claims.length, 1);
-  assert.equal(A.dump().claims.filter((c) => c.transactionId === 'dev:t1').length, 1);
-  ok('account deletion removes account + phones; purchaser can re-claim the receipt');
+  assert.equal(r.body.deleted, true); assert.equal(call(p1.deviceToken, 'GET', '/me').status, 401); ok('account deletion signs out its phones');
 }
 
 // ------------------------------------------------------------ server + playtest of the template

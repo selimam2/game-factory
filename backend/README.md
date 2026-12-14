@@ -1,51 +1,60 @@
-# Accounts & claims backend (AWS Lambda + DynamoDB)
+# Accounts & leaderboards backend (AWS Lambda + DynamoDB)
 
-One backend for **all** your games. It stores who owns what:
+One backend for **all** your games. Accounts are **leaderboard identities**: they decide the name a
+player shows on boards. They do not hold purchases.
 
 ```
-account (temp | registered) ──1:n── claims   { game_id, sku: "remove_ads", store, transaction_id }
-account                     ──1:n── devices  (phones)
+account (guest | registered) ──1:n── devices  (phones)
+account                      ──1:n── scores   { game, board, score, at (UTC) }
 ```
 
-- First launch: the phone calls `POST /devices` and silently gets a **temp** account plus a secret device token.
-- **Register** (`/account/register`): the same account becomes `registered` (email + scrypt password hash), so its claims are kept.
-- **Log in** on another phone (`/account/login`): that phone moves to the registered account. The claims of its old temp account are merged in (no duplicates), and the empty temp account is deleted.
-- **Purchases**: the phone sends the store receipt to `POST /claims`. The function verifies it with Google Play or the App Store **server-side**, then writes the claim. Each store transaction can belong to only one account and one game. If its owner is a guest (temp) account, the verified receipt holder takes it over (a reinstall or a new phone creates a new guest, and the old one can never be logged into again); if the owner is registered, the answer is `409 claimed_elsewhere` and the player must log in. A transaction already claimed for another game is `409 invalid_receipt`.
-- **Ownership on the phone** is the union of the store's entitlements on that phone (StoreKit 2 re-reports them at every launch and on Restore) and the account's claims for the game. `monetization.js` reconciles the two to a fixed point: every Apple entitlement the account doesn't reflect is claimed, on launch, on any account change and on Restore.
-- **Log out** gives the phone a fresh temp account. **Unlink** removes another phone. **Delete account** (required by Apple) removes the account and its phones. Its claims become ownerless, and the purchaser can re-claim them with the same receipt.
+- First launch: the phone calls `POST /devices` and silently gets a **guest** account named `guest_<8 hex>` plus a secret device token.
+- **Sign up** (`/account/register`, username + email + password): the same account becomes `registered` and its name becomes the username. Promotion is a find-and-replace of the name on the account's leaderboard rows.
+- **Log in** on a phone (`/account/login`, email **or** username): the phone moves to the registered account and the guest's scores are merged in under the username. Where both have a score on the same board, **daily** boards keep the score achieved **first** (by its UTC time: the later one is discarded); other boards keep the **best**. The emptied guest is deleted.
+- **Log out** gives the phone a fresh guest. **Unlink** removes another phone. **Delete account** (required by Apple) removes the account, its phones and its scores, and frees the username and email.
+- **Purchases** are not stored here. Remove Ads belongs to the player's App Store / Google Play account; `monetization.js` asks the store on the phone (StoreKit 2 entitlements on iOS), including for Restore Purchases. `POST /claims` answers `410 gone`.
 - Clients never touch the table directly: only the Lambda's IAM role can read or write it.
 
-The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`, data in `data/accounts.json`) so previews and playtests work offline. See it in the dashboard under **Accounts & claims (dev)**.
+The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`, data in `data/accounts.json`) so previews and playtests work offline. See it in the dashboard under **Accounts & scores (dev)**.
 
 ## API (`<function url>/v1`)
 | Method | Path | Auth | Body | Returns |
 |---|---|---|---|---|
 | POST | `/devices` | none | `{platform, name}` | `{deviceToken, me}` |
-| GET | `/me` | device | | `me` = `{account, devices[], claims[]}` |
-| POST | `/claims` | device | `{gameId, sku, store: google_play\|app_store, receipt}` | `me` |
-| POST | `/account/register` | device | `{email, password}` | `me` |
-| POST | `/account/login` | device | `{email, password}` | `me` |
+| GET | `/me` | device | | `me` = `{account: {id, kind, name, username, email}, devices[]}` |
+| POST | `/account/register` | device | `{username, email, password}` | `me` (409 `username_taken` / `email_taken`, 400 `bad_username`) |
+| POST | `/account/login` | device | `{login: email or username, password}` | `me` |
 | POST | `/account/logout` | device | | `me` |
 | DELETE | `/devices/:id` | device | | `me` |
 | DELETE | `/account` | device | | `{deleted: true}` |
-| POST | `/scores` | device | `{gameId, board, score}` | `{board, name, score, rank, total}`: keeps the account's **best** score (**first** score on `daily:` boards) |
+| POST | `/scores` | device | `{gameId, board, score, achievedAt?}` | `{board, name, score, rank, total}`: keeps the account's **best** score (**first** score on `daily:` boards) |
 | GET | `/scores/:gameId/:board` | device | | `{board, total, top: [{rank, name, score, me}], me}` (top 20) |
 
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
 
+Usernames: 3-16 letters, digits or `_`, unique ignoring case. Names starting with `guest` are reserved, and a small blocklist refuses obvious abuse. That is not full moderation: add reporting before boards get busy.
+
 ### Leaderboards
 - A board is any name like `endless` or `daily:2026-12-20`; each game's boards are separate. Ranking is competition style (ties share a rank).
 - A `daily:<date>` board only takes scores within one day of the server's UTC date. That covers every timezone's local date, and old boards close for new scores but stay readable.
-- On their first score, players get a generated nickname (e.g. `NeonFox42`), shown in `me.account.name`. There's no free text, so nothing to moderate.
-- Daily boards are one attempt per day: the **first** score stands, including when logging in merges a guest account's scores. Other boards keep the best. Deleting an account deletes its scores.
+- Every score stores `at`, the UTC time it was achieved. Phones may send `achievedAt` (ms since epoch) for scores queued offline; anything outside the last 48 hours is replaced by the server time.
 - The Lambda only accepts scores for games listed in `game_apps`; the dev backend accepts any.
 - Scores are trusted from the client. A cheater can post an inflated score; see the game's daily-challenge TODO for run validation.
 
+### History (cold storage)
+Every day at 00:30 UTC an EventBridge schedule invokes the Lambda with `{"action": "archive"}`. It copies each daily board that has closed (2-8 days old, so missed runs catch up) of every game in `game_apps`, once, to
+`s3://<archive bucket>/daily/<gameId>/<yyyy-mm-dd>.json`:
+```
+{gameId, board, archivedAt, total, rows: [{rank, name, score, at}]}
+```
+Names are as shown at archive time; account ids are not archived. Objects move to Glacier Instant Retrieval after 30 days. Live boards stay in DynamoDB.
+
 ## Layout
 ```
-backend/aws/lambda/      index.mjs (Function URL handler), core.mjs (API logic), dynamo.mjs (storage), verify.mjs (Apple/Google)
-backend/aws/terraform/   DynamoDB table, Lambda + public Function URL, IAM role, log group, Secrets Manager secret
-test/accounts-lambda.js  the API scenarios on an in-memory DynamoDB stand-in (fresh and lagging index) + store checks
+backend/aws/lambda/      index.mjs (Function URL + schedule handler), core.mjs (API logic), dynamo.mjs (storage)
+backend/aws/terraform/   DynamoDB table, Lambda + public Function URL, IAM role, log group, archive bucket + daily schedule
+test/accounts-lambda.js  the API scenarios on an in-memory DynamoDB stand-in (fresh and lagging index) and on the dev backend
+test/accounts-lambda-handler.js  the real handler + DynamoDB adapter + S3 archive against a stand-in AWS SDK
 ```
 No npm dependencies: the AWS SDK v3 ships with the `nodejs22.x` runtime.
 
@@ -53,16 +62,18 @@ DynamoDB items (partition key `pk`; sparse GSI `byAccount` on `acct` + `gsk`):
 
 | pk | holds |
 |---|---|
-| `ACC#<id>` | account: kind, email, password hash |
+| `ACC#<id>` | account: kind, name, username, email, password hash |
 | `EMAIL#<email>` | unique email → account (conditional put) |
+| `USER#<username, lower case>` | unique username → account (conditional put) |
 | `TOK#<sha256(device token)>` | device, `acct` = owning account |
-| `CLM#<store>#<transaction id>` | claim; `acct` removed when ownerless, so a receipt can't be reused by anyone else |
-| `SCR#<game>#<board>#<account>` | best score; GSI `leaderboard` (`lb` = `<game>#<board>`, `lbs` = score) ranks a board |
+| `SCR#<game>#<board>#<account>` | score + `at`; GSI `leaderboard` (`lb` = `<game>#<board>`, `lbs` = score) ranks a board |
+| `ARCH#<game>#<board>` | the board was archived to S3 |
+| `CLM#…` | legacy purchase claims from earlier builds: unused, removed with their account |
 
 ## Cost
-On-demand DynamoDB + Lambda + a Function URL (free). At indie-game traffic this sits in the AWS free tier, apart from Secrets Manager (about $0.40/month). `reserved_concurrency` (default 10) caps how much the public URL can ever run at once.
+On-demand DynamoDB + Lambda + a Function URL (free) + a few KB a day in S3. At indie-game traffic this sits in the AWS free tier, apart from the legacy Secrets Manager secret (about $0.40/month; no longer read, safe to remove later). `reserved_concurrency` (default 10) caps how much the public URL can ever run at once.
 
-## Deploy (about 15 minutes)
+## Deploy
 1. State: an S3 bucket for Terraform state (versioning + encryption on).
 2. From `backend/aws/terraform`:
    ```
@@ -71,20 +82,7 @@ On-demand DynamoDB + Lambda + a Function URL (free). At indie-game traffic this 
    terraform plan
    terraform apply
    ```
-3. Store credentials: Terraform creates the secret `game-factory-accounts/store-credentials` with `{}`. Put the real JSON in it out of band, so keys never enter Terraform state:
-   ```
-   aws secretsmanager put-secret-value --secret-id game-factory-accounts/store-credentials --secret-string file://store-credentials.json
-   ```
-   with `{"APPLE_ISSUER_ID": "...", "APPLE_KEY_ID": "...", "APPLE_PRIVATE_KEY": "<.p8 contents>", "GOOGLE_SERVICE_ACCOUNT_JSON": {...}}`.
-   - Apple: App Store Connect → Users and Access → Integrations → **In-App Purchase** key (not the App Store Connect API key). The issuer ID is the same.
-   - Google: a Google Cloud service account invited in Play Console → Users & permissions with "View financial data". Leave it out until the game is on Google Play; Android claims are then refused with `server_config`.
-   - The Lambda reads the secret on cold start. After changing it, run `aws lambda update-function-configuration --function-name game-factory-accounts --description "reload $(date +%s)"` to force fresh instances.
-4. Add each published game to the `game_apps` variable (gameId → iOS bundle id / Android package) and apply.
-5. In each game set `apiBase` in `www/src/accounts.config.js` to `terraform output -raw api_base`.
+3. Add each published game to the `game_apps` variable (gameId → iOS bundle id / Android package) and apply.
+4. In each game set `nativeApiBase` (with `apiBase: 'auto'`) in `www/src/accounts.config.js` to `terraform output -raw api_base`.
 
-Staging: deploy a second copy with `-var name=game-factory-accounts-staging -var allow_dev_receipts=true` (and its own state key) to accept simulated purchases. Never set it in production.
-
-> Status: the API logic is covered by `npm test`, including DynamoDB's eventually consistent index. It hasn't run against live AWS, App Store or Google Play yet. Smoke-test it (README API table) and make a TestFlight sandbox purchase before launch.
-
-## Ownership refresh
-For new purchases, the server keeps the Google purchase token or Apple transaction ID in the private claims table. Treat this data as sensitive. On the next online account refresh after 24 hours, recheck the store. Only an explicit cancellation or revocation removes ownership. A provider error preserves the current entitlement. Legacy Google claims without tokens need a fresh validation before periodic checks are possible. This is refresh-based, not immediate push notification delivery. Test store outages, refunds and repurchases on staging. Add each game to the shared `game_apps` Terraform variable, preserving other titles.
+> Status: the API logic is covered by `npm test`, including DynamoDB's eventually consistent index and the S3 archive.

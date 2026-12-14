@@ -11,3 +11,8 @@ output "store_secret_arn" {
   description = "Put the store credentials JSON here (see README)."
   value       = aws_secretsmanager_secret.store.arn
 }
+
+output "archive_bucket" {
+  description = "Archived daily leaderboards: daily/<gameId>/<yyyy-mm-dd>.json"
+  value       = aws_s3_bucket.archive.bucket
+}

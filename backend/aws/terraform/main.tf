@@ -1,4 +1,5 @@
-# Accounts & claims backend: one Lambda (Function URL) + one DynamoDB table.
+# Accounts & leaderboards backend: one Lambda (Function URL) + one DynamoDB table,
+# plus an S3 bucket where closed daily leaderboards are archived each day.
 # See ../../README.md for the API and deploy steps.
 
 terraform {
@@ -113,6 +114,11 @@ resource "aws_iam_role_policy" "lambda" {
       },
       {
         Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${aws_s3_bucket.archive.arn}/daily/*"]
+      },
+      {
+        Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
         Resource = ["${aws_cloudwatch_log_group.lambda.arn}:*"]
       },
@@ -144,6 +150,7 @@ resource "aws_lambda_function" "accounts" {
       GAME_APPS          = jsonencode(var.game_apps)
       STORE_SECRET_ARN   = aws_secretsmanager_secret.store.arn
       ALLOW_DEV_RECEIPTS = var.allow_dev_receipts ? "true" : "false"
+      ARCHIVE_BUCKET     = aws_s3_bucket.archive.bucket
     }
   }
 
@@ -178,4 +185,67 @@ resource "aws_lambda_permission" "public_url_invoke" {
   function_name            = aws_lambda_function.accounts.function_name
   principal                = "*"
   invoked_via_function_url = true
+}
+
+# ------------------------------------------------------------------ leaderboard archive
+# Closed daily boards are copied once to s3://<bucket>/daily/<gameId>/<yyyy-mm-dd>.json (cold storage).
+data "aws_caller_identity" "current" {}
+
+resource "aws_s3_bucket" "archive" {
+  bucket = "${var.name}-archive-${data.aws_caller_identity.current.account_id}"
+}
+
+resource "aws_s3_bucket_public_access_block" "archive" {
+  bucket                  = aws_s3_bucket.archive.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "archive" {
+  bucket = aws_s3_bucket.archive.id
+  rule {
+    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
+  }
+}
+
+resource "aws_s3_bucket_versioning" "archive" {
+  bucket = aws_s3_bucket.archive.id
+  versioning_configuration { status = "Enabled" }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "archive" {
+  bucket = aws_s3_bucket.archive.id
+  rule {
+    id     = "cold"
+    status = "Enabled"
+    filter { prefix = "daily/" }
+    transition {
+      days          = 30
+      storage_class = "GLACIER_IR"
+    }
+  }
+}
+
+# Daily at 00:30 UTC: boards close for scores two UTC days after their date, so the run archives
+# the boards that closed (and catches up on up to a week of missed runs).
+resource "aws_cloudwatch_event_rule" "archive" {
+  name                = "${var.name}-archive"
+  description         = "Archive closed daily leaderboards to S3"
+  schedule_expression = "cron(30 0 * * ? *)"
+}
+
+resource "aws_cloudwatch_event_target" "archive" {
+  rule  = aws_cloudwatch_event_rule.archive.name
+  arn   = aws_lambda_function.accounts.arn
+  input = jsonencode({ action = "archive" })
+}
+
+resource "aws_lambda_permission" "archive_schedule" {
+  statement_id  = "AllowArchiveSchedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.accounts.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.archive.arn
 }

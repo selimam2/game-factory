@@ -60,6 +60,20 @@ export function dynamoStore(table, client = new DynamoDBClient({})) {
       }));
       return r.Items || [];
     },
+    // Every row of a board, best first (paged).
+    async all(lb) {
+      const out = [];
+      let ExclusiveStartKey;
+      do {
+        const r = await doc.send(new QueryCommand({
+          TableName: table, IndexName: 'leaderboard', ScanIndexForward: false, ExclusiveStartKey,
+          KeyConditionExpression: 'lb = :l', ExpressionAttributeValues: { ':l': lb },
+        }));
+        out.push(...(r.Items || []));
+        ExclusiveStartKey = r.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+      return out;
+    },
     async countAbove(lb, score) {
       let n = 0, ExclusiveStartKey;
       do {

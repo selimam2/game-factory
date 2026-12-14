@@ -1,15 +1,18 @@
 // Accounts API core: same contract as lib/accounts-dev.js (see backend/README.md).
-// Storage and store verification are injected so the logic runs unchanged on
-// DynamoDB in Lambda and on an in-memory store in tests.
+// Accounts are leaderboard identities only: purchases are owned by the player's App Store /
+// Google Play account and checked on the phone, never stored here.
+// Storage is injected so the logic runs unchanged on DynamoDB in Lambda and in memory in tests.
 //
 // Items (one table, partition key `pk`; GSI "byAccount" on acct + gsk):
-//   ACC#<id>              account   {id, kind: temp|registered, email, passwordHash, createdAt, registeredAt}
+//   ACC#<id>              account   {id, kind: temp|registered, name, username, email, passwordHash, createdAt, registeredAt}
+//                         name is what leaderboards show: guest_<hex> for guests, the username once registered.
 //   EMAIL#<email>         email     {accountId}            unique email -> account
+//   USER#<username lc>    username  {accountId}            unique username (case-insensitive) -> account
 //   TOK#<sha256(token)>   device    {id, acct, gsk: DEV#<id>, platform, name, createdAt, lastSeen}
-//   CLM#<store>#<txn>     claim     {acct?, gsk: CLM#..., gameId, sku, store, transactionId, raw, grantedAt}
-//                         acct is removed when ownerless, so a store transaction can never be reused by someone else.
-//   SCR#<game>#<board>#<acct>  best score {acct, gsk: SCR#<game>#<board>, lb: <game>#<board>, lbs: score, name}
-//                         GSI "leaderboard" on lb + lbs (number) ranks a board.
+//   SCR#<game>#<board>#<acct>  score {acct, gsk: SCR#<game>#<board>, lb: <game>#<board>, lbs: score, name, at}
+//                         at = UTC ISO time the score was achieved. GSI "leaderboard" on lb + lbs ranks a board.
+//   ARCH#<game>#<board>   archive marker: the closed daily board was copied to cold storage.
+//   CLM#...               legacy purchase claims (no longer used; removed with their account).
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 
@@ -23,12 +26,18 @@ const now = () => new Date().toISOString();
 const DAY = 86400000;
 const conflict = (e) => e?.name === 'ConditionalCheckFailedException';
 
-// Players get a generated nickname on their first score: no free text to moderate, no personal data.
-const ADJ = ['Neon', 'Swift', 'Lucky', 'Brave', 'Cosmic', 'Electric', 'Silent', 'Turbo', 'Pixel', 'Crimson',
-  'Golden', 'Frost', 'Shadow', 'Solar', 'Lunar', 'Rapid', 'Bright', 'Wild', 'Hyper', 'Mystic'];
-const NOUN = ['Fox', 'Comet', 'Tiger', 'Falcon', 'Otter', 'Wolf', 'Panda', 'Raven', 'Lynx', 'Orca',
-  'Gecko', 'Bolt', 'Spark', 'Nova', 'Drift', 'Pulse', 'Echo', 'Viper', 'Koala', 'Badger'];
-export function nickname() { const r = randomBytes(3); return ADJ[r[0] % ADJ.length] + NOUN[r[1] % NOUN.length] + (10 + (r[2] % 90)); }
+/** Name a guest shows on leaderboards until it signs up. */
+export function guestName() { return 'guest_' + randomBytes(4).toString('hex'); }
+
+// Usernames: 3-16 letters, digits or _, unique ignoring case. "guest…" is reserved for guests.
+// A small blocklist keeps the obvious abuse off public boards (not a full moderation system).
+const BLOCKED = ['admin', 'moderator', 'support', 'official', 'fuck', 'shit', 'cunt', 'nigg', 'fag', 'rape', 'nazi', 'hitler', 'porn', 'whore', 'slut', 'bitch', 'dick', 'pussy', 'cock', 'retard'];
+export function checkUsername(u) {
+  if (typeof u !== 'string' || !/^[A-Za-z0-9_]{3,16}$/.test(u)) throw new HttpError(400, 'username: 3-16 letters, digits or _', 'bad_username');
+  const l = u.toLowerCase();
+  if (l.startsWith('guest') || BLOCKED.some((b) => l.replace(/_/g, '').includes(b))) throw new HttpError(400, 'that username is not allowed', 'bad_username');
+  return u;
+}
 
 // Boards: "endless", "daily:2026-12-20", ... A daily board only takes scores within a day of the
 // server's UTC date, which covers every timezone's local date (UTC-12 to UTC+14).
@@ -40,6 +49,32 @@ export function checkBoard(board, nowMs, forWrite) {
   const m = /^daily:(\d{4}-\d{2}-\d{2})$/.exec(board), t = m ? Date.parse(m[1] + 'T00:00:00Z') : NaN;
   if (isNaN(t)) throw new HttpError(400, 'invalid board', 'bad_request');
   if (forWrite && Math.abs(t - Math.floor(nowMs / DAY) * DAY) > DAY) throw new HttpError(400, 'this daily board is closed', 'board_closed');
+}
+// Daily boards are one attempt per day: the first score stands. Other boards keep the best.
+export const firstWins = (board) => board.startsWith('daily:');
+/** When a score was achieved, UTC ISO. Phones may report it for scores queued offline: up to 48 h ago. */
+export function achievedAt(value, nowMs) {
+  const t = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+  return new Date(Number.isFinite(t) && t <= nowMs + 300000 && t >= nowMs - 2 * DAY ? Math.min(t, nowMs) : nowMs).toISOString();
+}
+/**
+ * Which score an account keeps when a guest's score on the same board is merged into it:
+ * daily boards keep the score achieved first (the later one is discarded), others keep the best.
+ */
+export function guestWins(board, guest, account) {
+  if (!account) return true;
+  return firstWins(board) ? guest.at < account.at : guest.score > account.score;
+}
+/** Archive document for a board: rows ranked like the live board (competition ranking). */
+export function boardDocument(gameId, board, rows, archivedAt) {
+  let rank = 0;
+  return {
+    gameId, board, archivedAt, total: rows.length,
+    rows: rows.map((x, i) => {
+      if (i === 0 || x.score !== rows[i - 1].score) rank = i + 1;
+      return { rank, name: x.name, score: x.score, at: x.at };
+    }),
+  };
 }
 
 async function hashPw(pw) {
@@ -54,17 +89,14 @@ async function checkPw(pw, stored) {
 }
 
 /**
- * @param store  {get(pk), put(item, {ifAbsent}), update(pk, set, remove, {ifExists, ifAcct}), del(pk), byAccount(acct, prefix)}
- *               put with ifAbsent rejects with {code:'exists'} when the item exists.
- * @param verify {app_store(gameId, sku, receipt), google_play(gameId, sku, receipt)} -> {transactionId, raw}
- *               throw HttpError(402, ..., 'revoked') for refunded/canceled purchases.
- * @param opts   {allowDevReceipts, games: gameIds accepted for scores (null = any), clock: () => ms}
- * Leaderboard storage: store.top(lb, limit) -> items by lbs desc; store.countAbove(lb, score) -> count with lbs > score.
- * update(..., {ifBelow: n}) only writes when the item's lbs < n.
+ * @param store  {get(pk), put(item, {ifAbsent}), update(pk, set, remove, {ifExists, ifAcct, ifBelow}), del(pk),
+ *               byAccount(acct, prefix), top(lb, limit), countAbove(lb, score), all(lb)}
+ *               put with ifAbsent rejects with {code:'exists'} when the item exists. all(lb): every row, best first.
+ * @param opts   {games: gameIds accepted for scores and archived (null = any, none archived), clock: () => ms}
  */
-export function createAccounts({ store, verify, allowDevReceipts = false, games = null, clock = Date.now, log = console }) {
+export function createAccounts({ store, games = null, clock = Date.now, log = console }) {
   async function newAccount() {
-    const a = { pk: 'ACC#' + newId('acc'), kind: 'temp', email: null, createdAt: now() };
+    const a = { pk: 'ACC#' + newId('acc'), kind: 'temp', email: null, name: guestName(), createdAt: now() };
     a.id = a.pk.slice(4);
     await store.put(a, { ifAbsent: true });
     return a;
@@ -81,13 +113,12 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
   async function me(dev, { add = [], drop = [] } = {}) {
     const acc = await account(dev.acct);
     if (!acc) throw new HttpError(401, 'unknown device', 'unauthorized');
-    const devices = settle(await store.byAccount(acc.id, 'DEV#'), acc.id, [dev, ...add.filter((i) => i.gsk?.startsWith('DEV#'))], drop)
+    await ensureName(acc);
+    const devices = settle(await store.byAccount(acc.id, 'DEV#'), acc.id, [dev, ...add], drop)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-    const claims = settle(await store.byAccount(acc.id, 'CLM#'), acc.id, add.filter((i) => i.gsk?.startsWith('CLM#')), drop);
     return {
-      account: { id: acc.id, kind: acc.kind, email: acc.email ?? null, name: acc.name ?? null },
+      account: { id: acc.id, kind: acc.kind, name: acc.name, username: acc.username ?? null, email: acc.email ?? null },
       devices: devices.map((d) => ({ id: d.id, platform: d.platform, name: d.name, lastSeen: d.lastSeen, current: d.id === dev.id })),
-      claims: claims.map(({ gameId, sku, store: s, grantedAt }) => ({ gameId, sku, store: s, grantedAt })),
     };
   }
 
@@ -102,33 +133,32 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
     return dev;
   }
 
-  async function setOwner(claim, acct, extra = {}) {
-    const set = { ...extra, acct };
-    await store.update(claim.pk, set, [], { ifExists: true });
-    Object.assign(claim, set);
-  }
-  const disown = (claim) => store.update(claim.pk, {}, ['acct'], { ifExists: true });
-
+  // Accounts made before guest names existed get one on first use; registered ones show their username.
   async function ensureName(acc) {
-    if (acc.name) return acc.name;
-    acc.name = nickname();
-    await store.update(acc.pk, { name: acc.name }, [], { ifExists: true });
+    const want = acc.username || acc.name || guestName();
+    if (acc.name !== want) { acc.name = want; await store.update(acc.pk, { name: want }, [], { ifExists: true }); }
     return acc.name;
   }
+  // Promotion is a find-and-replace of the account's name on its leaderboard rows.
+  async function renameScores(acctId, name) {
+    for (const x of await store.byAccount(acctId, 'SCR#'))
+      if (x.acct === acctId && x.name !== name) await store.update(x.pk, { name }, [], { ifExists: true }).catch(() => {});
+  }
   const scorePk = (gameId, board, acctId) => 'SCR#' + gameId + '#' + board + '#' + acctId;
-  // Daily boards are one attempt per day: the first score stands, so replaying (e.g. after a
-  // reinstall) can't raise a rank. Other boards keep the account's best.
-  const firstWins = (board) => board.startsWith('daily:');
   // Keeps the account's best score on a board (or the first, with firstOnly). Returns the stored score.
-  async function writeBest(gameId, board, acc, score, firstOnly = false) {
-    const pk = scorePk(gameId, board, acc.id), at = now();
+  async function writeBest(gameId, board, acc, score, at, firstOnly) {
+    const pk = scorePk(gameId, board, acc.id);
     try {
       await store.put({ pk, acct: acc.id, gsk: 'SCR#' + gameId + '#' + board, lb: gameId + '#' + board, lbs: score, name: acc.name, gameId, board, at }, { ifAbsent: true });
       return score;
     } catch (e) { if (e.code !== 'exists') throw e; }
-    if (firstOnly) return (await store.get(pk))?.lbs ?? score;
-    try { await store.update(pk, { lbs: score, name: acc.name, at }, [], { ifBelow: score }); return score; }
-    catch (e) { if (!conflict(e)) throw e; return (await store.get(pk))?.lbs ?? score; }
+    if (!firstOnly) {
+      try { await store.update(pk, { lbs: score, name: acc.name, at }, [], { ifBelow: score }); return score; }
+      catch (e) { if (!conflict(e)) throw e; }
+    }
+    const cur = await store.get(pk);
+    if (cur && cur.name !== acc.name) await store.update(pk, { name: acc.name }, [], { ifExists: true }).catch(() => {});
+    return cur?.lbs ?? score;
   }
   // Competition ranking: 1 + the number of strictly higher scores. The board index is eventually
   // consistent, so the count is clamped to include the caller's own fresh score.
@@ -137,50 +167,23 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
     return { rank: above + 1, total: Math.max(total, above + 1) };
   }
 
-  // Moves claims of a temp account into target; duplicates become ownerless (receipt stays reserved).
-  async function mergeTempInto(fromId, targetId, skipDevicePk) {
+  // Login on a guest phone: the guest's scores join the account under the account's name (see
+  // guestWins for boards both played), then the guest is deleted once no phone uses it.
+  async function mergeGuestInto(fromId, target, skipDevicePk) {
     const from = await account(fromId);
-    if (!from || from.kind !== 'temp' || fromId === targetId) return [];
-    const moved = [];
-    const owned = new Set((await store.byAccount(targetId, 'CLM#')).map((c) => c.gameId + '#' + c.sku));
-    for (const c of await store.byAccount(fromId, 'CLM#')) {
-      if (c.acct !== fromId) continue;
-      const key = c.gameId + '#' + c.sku;
-      if (owned.has(key)) await disown(c);
-      else { await setOwner(c, targetId); owned.add(key); moved.push(c); }
+    if (!from || from.kind !== 'temp' || fromId === target.id) return;
+    const name = await ensureName(target);
+    for (const x of await store.byAccount(fromId, 'SCR#')) {
+      if (x.acct !== fromId) continue;
+      const pk = scorePk(x.gameId, x.board, target.id);
+      const t = await store.get(pk);
+      if (guestWins(x.board, { score: x.lbs, at: x.at || '' }, t && { score: t.lbs, at: t.at || '' }))
+        await store.put({ ...x, pk, acct: target.id, name });
+      await store.del(x.pk);
     }
-    // Scores follow the player. Where both played the same board the better score wins, except on
-    // daily boards, where the account's existing score stands (a guest replay can't raise it).
-    const temp = await store.byAccount(fromId, 'SCR#');
-    if (temp.length) {
-      const target = await account(targetId), theirs = new Map((await store.byAccount(targetId, 'SCR#')).map((x) => [x.gsk, x.lbs]));
-      await ensureName(target);
-      for (const x of temp) {
-        if (x.acct !== fromId) continue;
-        const has = theirs.has(x.gsk);
-        if (!has || (!firstWins(x.board) && !(theirs.get(x.gsk) >= x.lbs))) await writeBest(x.gameId, x.board, target, x.lbs);
-        await store.del(x.pk);
-      }
-    }
+    for (const c of await store.byAccount(fromId, 'CLM#')) await store.del(c.pk); // legacy claims
     // Index lag can still list the phone that just left: ignore it.
     if (!(await store.byAccount(fromId, 'DEV#')).some((d) => d.pk !== skipDevicePk)) await store.del(from.pk);
-    return moved;
-  }
-
-  // Recheck store purchases at most once a day. A store outage never removes ownership.
-  async function refreshOwnership(acctId) {
-    const due = (await store.byAccount(acctId, 'CLM#')).filter((c) => c.store !== 'dev' && Date.now() - (c.raw?.checked || 0) >= DAY);
-    await Promise.all(due.map(async (c) => {
-      try {
-        if (c.store === 'google_play' && !c.raw?.purchaseToken) return;
-        const receipt = c.store === 'google_play' ? c.raw : { transactionId: c.raw?.transactionId || c.transactionId };
-        const r = await verify[c.store](c.gameId, c.sku, receipt);
-        if (r.transactionId === c.transactionId) await store.update(c.pk, { raw: r.raw }, [], { ifAcct: acctId });
-      } catch (e) {
-        if (e instanceof HttpError && e.code === 'revoked') await store.update(c.pk, { raw: { revoked: true } }, ['acct'], { ifAcct: acctId });
-        else log.warn('Purchase refresh unavailable', c.store, e?.message);
-      }
-    }));
   }
 
   async function route(method, path, headers, body) {
@@ -201,73 +204,43 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
     const acc = await account(dev.acct);
     if (!acc) throw new HttpError(401, 'unknown device', 'unauthorized');
 
-    if (method === 'GET' && path === '/me') {
-      await refreshOwnership(acc.id);
-      return me(dev);
-    }
+    if (method === 'GET' && path === '/me') return me(dev);
 
-    if (method === 'POST' && path === '/claims') {
-      const { gameId, sku, store: storeName, receipt = {} } = body;
-      if (!gameId || typeof gameId !== 'string' || sku !== 'remove_ads') throw new HttpError(400, 'gameId and sku required', 'bad_request');
-      let v;
-      if (storeName === 'app_store' || storeName === 'google_play') v = await verify[storeName](gameId, sku, receipt || {});
-      else if (storeName === 'dev' && allowDevReceipts && receipt?.transactionId) v = { transactionId: 'dev:' + receipt.transactionId, raw: null };
-      else throw new HttpError(400, 'unsupported store', 'unsupported_store');
-
-      const pk = 'CLM#' + storeName + '#' + v.transactionId;
-      const owns = (await store.byAccount(acc.id, 'CLM#')).some((c) => c.gameId === gameId && c.sku === sku);
-      let existing = await store.get(pk);
-      if (!existing && !owns) {
-        const item = { pk, acct: acc.id, gsk: 'CLM#' + gameId + '#' + sku + '#' + storeName + '#' + v.transactionId, gameId, sku, store: storeName, transactionId: v.transactionId, raw: v.raw, grantedAt: now() };
-        try { await store.put(item, { ifAbsent: true }); existing = item; }
-        catch (e) { if (e.code !== 'exists') throw e; existing = await store.get(pk); }
-      }
-      if (existing) {
-        if (existing.gameId !== gameId || existing.sku !== sku) throw new HttpError(409, 'different game or product', 'invalid_receipt');
-        if (existing.acct && existing.acct !== acc.id) {
-          // The caller holds a receipt the store just verified, so it is the purchaser. A guest
-          // (temp) owner is a phone that reinstalled or was replaced: nobody can log into it again,
-          // so the claim moves to the receipt holder. A registered owner keeps it (log in instead).
-          const owner = await account(existing.acct);
-          if (owner && owner.kind !== 'temp') throw new HttpError(409, 'purchase belongs to another account: log in to it', 'claimed_elsewhere');
-          if (!owns) {
-            // Conditional on the guest still owning it, so two phones racing can't both take it.
-            try { await store.update(existing.pk, { acct: acc.id, grantedAt: now(), raw: v.raw }, [], { ifAcct: existing.acct }); }
-            catch (e) { if (conflict(e)) throw new HttpError(409, 'Purchase was not linked. Refresh and retry.', 'claimed_elsewhere'); throw e; }
-            Object.assign(existing, { acct: acc.id });
-          }
-        }
-        // Ownerless (its account was deleted, or a duplicate on merge): the purchaser re-claims it.
-        else if (!existing.acct && !owns) await setOwner(existing, acc.id, { grantedAt: now(), raw: v.raw });
-      }
-      const current = await me(dev, { add: existing ? [existing] : [] });
-      if (!current.claims.some((c) => c.gameId === gameId && c.sku === sku))
-        throw new HttpError(409, 'Purchase was not linked. Refresh and retry.', 'claimed_elsewhere');
-      return current;
-    }
+    // Purchases are no longer stored by the server: the phone's store account owns them.
+    if (path === '/claims') throw new HttpError(410, 'purchases are restored from the App Store or Google Play', 'gone');
 
     if (method === 'POST' && path === '/account/register') {
-      const email = String(body.email || '').trim().toLowerCase();
       if (acc.kind === 'registered') throw new HttpError(400, 'already registered', 'already_registered');
+      const username = checkUsername(body.username);
+      const email = String(body.email || '').trim().toLowerCase();
       if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 254 || String(body.password || '').length < 8 || String(body.password).length > 200)
         throw new HttpError(400, 'valid email and 8+ char password required', 'bad_request');
+      const userPk = 'USER#' + username.toLowerCase();
+      try { await store.put({ pk: userPk, accountId: acc.id }, { ifAbsent: true }); }
+      catch (e) { if (e.code === 'exists') throw new HttpError(409, 'username already taken', 'username_taken'); throw e; }
       try { await store.put({ pk: 'EMAIL#' + email, accountId: acc.id }, { ifAbsent: true }); }
-      catch (e) { if (e.code === 'exists') throw new HttpError(409, 'email already registered', 'email_taken'); throw e; }
-      await store.update(acc.pk, { kind: 'registered', email, passwordHash: await hashPw(String(body.password)), registeredAt: now() });
+      catch (e) {
+        await store.del(userPk);
+        if (e.code === 'exists') throw new HttpError(409, 'email already registered', 'email_taken');
+        throw e;
+      }
+      await store.update(acc.pk, { kind: 'registered', email, username, name: username, passwordHash: await hashPw(String(body.password)), registeredAt: now() });
+      await renameScores(acc.id, username);
       return me(dev);
     }
 
     if (method === 'POST' && path === '/account/login') {
-      const email = String(body.email || '').trim().toLowerCase();
-      const link = email && await store.get('EMAIL#' + email);
+      // Log in with the email or the username.
+      const id = String(body.login ?? body.email ?? body.username ?? '').trim().toLowerCase();
+      const link = id && await store.get((id.includes('@') ? 'EMAIL#' : 'USER#') + id);
       const target = link && await account(link.accountId);
       const ok = target && target.kind === 'registered' && await checkPw(String(body.password || ''), target.passwordHash);
-      if (!ok) throw new HttpError(401, 'wrong email or password', 'bad_credentials');
+      if (!ok) throw new HttpError(401, 'wrong login or password', 'bad_credentials');
       const old = dev.acct;
       await store.update(dev.pk, { acct: target.id });
       dev.acct = target.id;
-      const moved = await mergeTempInto(old, target.id, dev.pk);
-      return me(dev, { add: moved });
+      await mergeGuestInto(old, target, dev.pk);
+      return me(dev);
     }
 
     if (method === 'POST' && path === '/account/logout') {
@@ -284,7 +257,7 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
       checkBoard(board, clock(), true);
       if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
       await ensureName(acc);
-      const best = await writeBest(gameId, board, acc, score, firstWins(board));
+      const best = await writeBest(gameId, board, acc, score, achievedAt(body.achievedAt, clock()), firstWins(board));
       return { board, name: acc.name, score: best, ...(await standing(gameId + '#' + board, best)) };
     }
 
@@ -316,10 +289,10 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
 
     if (method === 'DELETE' && path === '/account') {
       for (const d of await store.byAccount(acc.id, 'DEV#')) await store.del(d.pk);
-      // Claims become ownerless; only someone holding the store receipt (the purchaser) can re-claim them.
-      for (const c of await store.byAccount(acc.id, 'CLM#')) await disown(c);
       for (const x of await store.byAccount(acc.id, 'SCR#')) await store.del(x.pk);
+      for (const c of await store.byAccount(acc.id, 'CLM#')) await store.del(c.pk);
       if (acc.email) await store.del('EMAIL#' + acc.email);
+      if (acc.username) await store.del('USER#' + acc.username.toLowerCase());
       await store.del(acc.pk);
       return { deleted: true };
     }
@@ -337,5 +310,33 @@ export function createAccounts({ store, verify, allowDevReceipts = false, games 
       return { status: 500, body: { error: 'internal error', code: 'internal' } };
     }
   }
-  return { handle };
+
+  /**
+   * Copies closed daily boards (2-8 days old) of every configured game to cold storage, once each:
+   * put(key, json) writes `daily/<gameId>/<yyyy-mm-dd>.json`. The live board stays readable.
+   * Returns the keys written.
+   */
+  async function archive(put, nowMs = clock()) {
+    const today = Math.floor(nowMs / DAY) * DAY, written = [];
+    for (const gameId of games || []) {
+      for (let k = 2; k <= 8; k++) {
+        const date = new Date(today - k * DAY).toISOString().slice(0, 10), board = 'daily:' + date, mark = 'ARCH#' + gameId + '#' + board;
+        if (await store.get(mark)) continue;
+        // The leaderboard index doesn't project `at`: read it from the items (once a day, small boards).
+        const items = await store.all(gameId + '#' + board), rows = [];
+        for (let i = 0; i < items.length; i += 25) {
+          rows.push(...await Promise.all(items.slice(i, i + 25).map(async (x) => {
+            const full = x.at === undefined ? (await store.get(x.pk)) || x : x;
+            return { name: full.name, score: full.lbs, at: full.at ?? null };
+          })));
+        }
+        const key = 'daily/' + gameId + '/' + date + '.json';
+        if (rows.length) { await put(key, JSON.stringify(boardDocument(gameId, board, rows, now()))); written.push(key); }
+        try { await store.put({ pk: mark, archivedAt: now(), total: rows.length, key: rows.length ? key : null }, { ifAbsent: true }); }
+        catch (e) { if (e.code !== 'exists') throw e; }
+      }
+    }
+    return written;
+  }
+  return { handle, archive };
 }

@@ -42,7 +42,7 @@ export function checkUsername(u) {
 // Boards: "endless", "daily:2026-12-20", ... A daily board only takes scores within a day of the
 // server's UTC date, which covers every timezone's local date (UTC-12 to UTC+14).
 const BOARD = /^[a-z0-9_-]{1,20}(:[a-z0-9_-]{1,20})?$/;
-export const MAX_SCORE = 10000000, TOP = 20;
+export const MAX_SCORE = 10000000, TOP = 20, AROUND = 2;
 export function checkBoard(board, nowMs, forWrite) {
   if (typeof board !== 'string' || !BOARD.test(board)) throw new HttpError(400, 'invalid board', 'bad_request');
   if (!board.startsWith('daily:')) return;
@@ -99,8 +99,10 @@ async function checkPw(pw, stored) {
 
 /**
  * @param store  {get(pk), put(item, {ifAbsent}), update(pk, set, remove, {ifExists, ifAcct, ifBelow}), del(pk),
- *               byAccount(acct, prefix), top(lb, limit), countAbove(lb, score), all(lb)}
+ *               byAccount(acct, prefix), top(lb, limit), countAbove(lb, score), all(lb), near(lb, score, n)}
  *               put with ifAbsent rejects with {code:'exists'} when the item exists. all(lb): every row, best first.
+ *               near: {above: the n closest higher scores (lowest first), same: up to n + 1 rows with this score,
+ *               below: the n closest lower scores (highest first)}.
  * @param opts   {games: gameIds accepted for scores and archived (null = any, none archived), clock: () => ms}
  */
 export function createAccounts({ store, games = null, clock = Date.now, log = console }) {
@@ -175,6 +177,21 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
   async function standing(lb, score) {
     const above = await store.countAbove(lb, score), total = await store.countAbove(lb, -1);
     return { rank: above + 1, total: Math.max(total, above + 1) };
+  }
+
+  // The players just above and below the caller, ranked (competition ranking: ties share a rank),
+  // so a player outside the top sees where they stand: up to AROUND rows each side, plus ties.
+  async function aroundMe(lb, mine, myRank) {
+    const near = await store.near(lb, mine.lbs, AROUND);
+    const rankOf = async (x) => (await store.countAbove(lb, x.lbs)) + 1;
+    const row = async (x, rank) => ({ rank: rank ?? await rankOf(x), name: x.name, score: x.lbs, me: x.acct === mine.acct });
+    const tied = near.same.filter((x) => x.acct !== mine.acct).slice(0, AROUND);
+    return [
+      ...await Promise.all(near.above.slice(0, AROUND).reverse().map((x) => row(x))),
+      { rank: myRank, name: mine.name, score: mine.lbs, me: true },
+      ...tied.map((x) => ({ rank: myRank, name: x.name, score: x.lbs, me: false })),
+      ...await Promise.all(near.below.slice(0, AROUND).map((x) => row(x))),
+    ];
   }
 
   // Login on a guest phone: the guest's scores join the account (see guestWins for boards both
@@ -285,7 +302,8 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
       const meRow = mine && mine.acct === acc.id ? { name: mine.name, score: mine.lbs, ...(await standing(lb, mine.lbs)) } : null;
       const total = Math.max((await store.countAbove(lb, -1)), rows.length, meRow ? meRow.total : 0);
       if (meRow) delete meRow.total;
-      return { board, total, top: rows, me: meRow };
+      const around = meRow ? await aroundMe(lb, mine, meRow.rank) : [];
+      return { board, total, top: rows, me: meRow, around };
     }
 
     const m = path.match(/^\/devices\/([\w-]+)$/);

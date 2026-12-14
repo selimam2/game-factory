@@ -28,7 +28,7 @@ The Game Factory runs an identical local copy of this API (`lib/accounts-dev.js`
 | DELETE | `/devices/:id` | device | | `me` |
 | DELETE | `/account` | device | | `{deleted: true}` |
 | POST | `/scores` | device | `{gameId, board, score, achievedAt?}` | `{board, name, score, rank, total}`: keeps the account's **best** score (**first** score on `daily:` boards) |
-| GET | `/scores/:gameId/:board` | device | | `{board, total, top: [{rank, name, score, me}], me}` (top 20) |
+| GET | `/scores/:gameId/:board` | device | | `{board, total, top: [{rank, name, score, me}], me, around}`: top 20, plus `around` = the caller with up to 2 players above, ties, and 2 below (true ranks) |
 
 `device` auth = `Authorization: Bearer <deviceToken>`; only its SHA-256 is stored.
 

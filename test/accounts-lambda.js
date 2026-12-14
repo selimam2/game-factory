@@ -45,6 +45,14 @@ export function memoryStore({ lag }) {
     },
     async top(lb, limit) { return byScore(lb).slice(0, limit).map(projected); },
     async all(lb) { return byScore(lb).map(projected); },
+    async near(lb, score, n) {
+      const rows = byScore(lb);
+      return {
+        above: rows.filter((i) => i.lbs > score).reverse().slice(0, n).map(projected),
+        same: rows.filter((i) => i.lbs === score).slice(0, n + 1).map(projected),
+        below: rows.filter((i) => i.lbs < score).slice(0, n).map(projected),
+      };
+    },
     async countAbove(lb, score) { return [...index.values()].filter((i) => i.lb === lb && i.lbs > score).length; },
     // Called between requests: the index catches up.
     settle() { index = new Map([...items].map(([k, v]) => [k, clone(v)])); },
@@ -187,7 +195,19 @@ async function leaderboards(lag, impl) {
   assert.equal(r.body.top.find((x) => !x.me && x.score === 120).name, nameA); assert.deepEqual([r.body.me.rank, r.body.me.score], [2, 120]); assert.equal(r.body.total, 3);
   ok('board lists the top scores with the caller marked');
   const d = await tok();
-  r = await board(d); assert.equal(r.body.me, null); assert.equal(r.body.total, 3); ok('a player without a score sees the board and no rank');
+  r = await board(d); assert.equal(r.body.me, null); assert.deepEqual(r.body.around, []); assert.equal(r.body.total, 3); ok('a player without a score sees the board and no rank');
+  // Players around you: a board of 40 scores 10..400; the caller ties at 150 (rank 26 of 41, outside the top 20).
+  const crowd = [];
+  for (let s = 10; s <= 400; s += 10) { const t = await tok(); crowd.push(t); await post(t, s, 'daily:2026-12-21'); }
+  const mid = await tok(); await post(mid, 150, 'daily:2026-12-21');
+  r = await board(mid, 'daily:2026-12-21');
+  assert.equal(r.body.top.length, 20); assert.ok(!r.body.top.some((x) => x.me));
+  assert.deepEqual(r.body.around.map((x) => [x.rank, x.score, x.me]), [[24, 170, false], [25, 160, false], [26, 150, true], [26, 150, false], [28, 140, false], [29, 130, false]]);
+  ok('around: the two closest players above and below, ties included, with true ranks' + tag);
+  r = await board(crowd[39], 'daily:2026-12-21');
+  assert.deepEqual(r.body.around.map((x) => [x.rank, x.score, x.me]), [[1, 400, true], [2, 390, false], [3, 380, false]]);
+  r = await board(crowd[0], 'daily:2026-12-21');
+  assert.deepEqual(r.body.around.map((x) => [x.rank, x.score]), [[39, 30], [40, 20], [41, 10]]); ok('around: first and last place clip at the ends' + tag);
   for (const [body, code] of [
     [{ gameId: 'g', board: 'daily:2026-12-22', score: 1 }, 'board_closed'],
     [{ gameId: 'g', board: 'daily:2026-12-18', score: 1 }, 'board_closed'],

@@ -60,6 +60,15 @@ export function dynamoStore(table, client = new DynamoDBClient({})) {
       }));
       return r.Items || [];
     },
+    // Rows next to a score on a board: the n closest above, up to n + 1 equal, the n closest below.
+    async near(lb, score, n) {
+      const q = (cond, asc, limit) => doc.send(new QueryCommand({
+        TableName: table, IndexName: 'leaderboard', ScanIndexForward: asc, Limit: limit,
+        KeyConditionExpression: 'lb = :l AND lbs ' + cond + ' :s', ExpressionAttributeValues: { ':l': lb, ':s': score },
+      })).then((r) => r.Items || []);
+      const [above, same, below] = await Promise.all([q('>', true, n), q('=', true, n + 1), q('<', false, n)]);
+      return { above, same, below };
+    },
     // Every row of a board, best first (paged).
     async all(lb) {
       const out = [];

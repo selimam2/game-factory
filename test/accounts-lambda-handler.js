@@ -59,7 +59,13 @@ try {
       }
       if (c.name === 'Query' && i.IndexName === 'leaderboard') {
         const v = i.ExpressionAttributeValues, rows = [...table.values()].filter((x) => x.lb === v[':l']);
-        if (i.KeyConditionExpression === 'lb = :l AND lbs > :s') { assert(i.Select === 'COUNT', 'count'); return { Count: rows.filter((x) => x.lbs > v[':s']).length }; }
+        if (i.KeyConditionExpression === 'lb = :l AND lbs > :s' && i.Select === 'COUNT') return { Count: rows.filter((x) => x.lbs > v[':s']).length };
+        const m = /^lb = :l AND lbs (>|<|=) :s$/.exec(i.KeyConditionExpression);
+        if (m) {
+          const pick = rows.filter((x) => m[1] === '>' ? x.lbs > v[':s'] : m[1] === '<' ? x.lbs < v[':s'] : x.lbs === v[':s'])
+            .sort((a, b) => i.ScanIndexForward ? a.lbs - b.lbs : b.lbs - a.lbs);
+          return { Items: pick.slice(0, i.Limit).map(clone) };
+        }
         assert(i.KeyConditionExpression === 'lb = :l' && i.ScanIndexForward === false, 'top query shape');
         return { Items: rows.sort((a, b) => b.lbs - a.lbs).slice(0, i.Limit).map(clone) };
       }
@@ -103,6 +109,8 @@ try {
   r = await call('POST', '/v1/scores', { gameId: 'nope', board: today, score: 1 }, t1); assert.equal(r.body.code, 'unknown_game');
   r = await call('GET', '/v1/scores/g/' + encodeURIComponent(today), null, t2);
   assert.equal(r.body.top[0].score, 50); assert.equal(r.body.top[0].name, 'Hero_1'); assert.equal(r.body.total, 1);
+  r = await call('GET', '/v1/scores/g/' + encodeURIComponent(today), null, t1);
+  assert.deepEqual(r.body.around.map((x) => [x.rank, x.score, x.me]), [[1, 50, true]]); ok('around: range queries on the leaderboard index');
   ok('scores: conditional best-score update, top query, count query, GAME_APPS gate, renamed row');
 
   // Scheduled archive: a board closed three days ago is written to S3 once.

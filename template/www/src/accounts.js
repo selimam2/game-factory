@@ -107,7 +107,11 @@
         return r;
       });
     },
-    /** Top scores of `board` plus the caller's standing: {board, total, top: [{rank, name, score, me}], me: {rank, name, score} | null}. */
+    /**
+     * Top scores of `board` plus the caller's standing: {board, total, top: [{rank, name, score, me}] (top 20),
+     * me: {rank, name, score} | null, around: [{rank, name, score, me}]}. `around` is the caller's
+     * neighbourhood (two players above, the caller and ties, two below), for players outside the top.
+     */
     leaderboard: function (board) {
       if (!ENABLED) return Promise.reject(new Error('accounts backend not configured'));
       return ensureDevice().then(function () {

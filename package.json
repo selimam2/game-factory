@@ -7,10 +7,14 @@
   "scripts": {
     "start": "node server.js",
     "sign:android": "node lib/sign-bundle.js",
-    "test": "node test/smoke.js && node test/ios.js && node test/ios-pods.js && node test/testflight.js && node test/recovery.js && node test/release.js && node test/ios-store.js && node test/accounts-lambda.js && node test/accounts-lambda-handler.js"
+    "test": "node test/smoke.js && node test/ios.js && node test/ios-pods.js && node test/testflight.js && node test/recovery.js && node test/release.js && node test/ios-store.js && node test/accounts-lambda.js && node test/accounts-lambda-handler.js && node test/appstore.js",
+    "appstore": "node scripts/appstore.js",
+    "upgrade-game": "node scripts/upgrade-game.js"
   },
   "dependencies": {
     "playwright-core": "^1.57.0"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

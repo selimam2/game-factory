@@ -16,6 +16,7 @@ It earns money from ads, plus one **$0.99 "Remove Ads"** in-app purchase.
 1. **Portrait phone first** (tested at 390×844, touch). Everything playable by thumb: taps, swipes, holds. No hover, no keyboard required. Tap targets ≥ 44px. Respect `env(safe-area-inset-*)`.
 2. The game never scrolls or overflows horizontally. No console errors.
 3. `window.__factory.getState()` returns a small JSON snapshot that includes at least `scene` (`'menu' | 'play' | 'gameover' | ...`) and `score`. It must change while playing.
+   If a run can survive ~20 s without input (auto-fire, idle survival), also expose `window.__factory.endRun()`, which ends the current run through the normal game-over path (release QA uses it to test retries). Choice screens between waves are fine: QA taps their first button.
 4. Monetization:
    - The menu screen and the game-over screen both call `Monetization.mountStoreButtons(el)`, which renders `[data-remove-ads]` and `[data-restore-purchases]`. A menu may instead show only Remove Ads (`mountStoreButtons(el, {parts: 'buy'})`) plus an info button `[data-info]` that opens a sheet with `Monetization.mountInfoLinks(el)` (Restore Purchases, Ad privacy, Privacy policy, Support) and a `[data-info-close]` button.
    - Call `Monetization.onGameOver()` exactly once per game over, and wait for its promise before showing the game-over UI (an interstitial may be showing).
@@ -23,6 +24,7 @@ It earns money from ads, plus one **$0.99 "Remove Ads"** in-app purchase.
    - Never show ads, or pressure players to buy, during active gameplay. Never interrupt a run.
    - Once "Remove Ads" is bought, no banner and no interstitial ever appear again (the module enforces this; don't work around it).
 5. Starting a run from the menu takes one tap on a button with the `data-play` attribute.
+   If the game has a pause button, give it `data-pause`; the pause screen's `getState().scene` is `'pause'` and its Resume button has `data-resume`. Leaving the app (visibilitychange) must pause a run the same way (`scene.pause`). Release QA backgrounds the app mid-run and taps `[data-resume]`.
 6. Accounts: `www/src/accounts.js` (`window.Accounts`) is shared infrastructure. **Do not modify it** or `accounts.config.js`. Accounts are leaderboard identities only: a guest (shown as guest_<hex>) until the player signs up with a username; many phones per account. Purchases are not in accounts: Remove Ads ownership comes from the phone's App Store / Google Play account (`monetization.js`). The menu calls `Monetization.mountAccountButton(el)`. Never gate gameplay behind registration.
 
 ## Quality bar

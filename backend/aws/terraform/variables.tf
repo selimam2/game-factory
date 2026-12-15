@@ -18,6 +18,10 @@ variable "game_apps" {
       ios     = "com.samielimam.gimflip" # permanent App Store bundle id (the typo is real; do not change)
       android = "com.factorygames.onethumbrunnerad68f"
     }
+    "rouge-like-game-ala-bed4" = { # Solar Rift
+      ios     = "com.samielimam.solarrift"
+      android = "com.factorygames.rougelikegamealabed4"
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// npm run appstore -- <game slug or path> [--apply] [--screenshots] [--build latest]
+// npm run appstore -- <game slug or path> [--apply] [--screenshots] [--replace-screenshots] [--build latest]
 //   Audits the game's App Store Connect record against store.json and, with --apply, fixes what the API can:
 //   bundle ID, listing, category, age rating, price, availability, review details, screenshots, build,
 //   and the remove_ads purchase. Without --apply nothing is written.
@@ -52,7 +52,7 @@ if(flag('--screenshots')){
   console.log('Captured screenshots in '+shots+' — look at them before uploading.');
 } else if(existsSync(join(game,'store-assets','screenshots'))) shots=join(game,'store-assets','screenshots');
 
-const {checks}=await sync(api,want,{apply:flag('--apply'),log:console.log,screenshots:shots,
+const {checks}=await sync(api,want,{apply:flag('--apply'),log:console.log,screenshots:shots,replaceScreenshots:flag('--replace-screenshots'),
   reviewShot:shots&&join(shots,'iphone67-1-menu.png'),build:value('--build')});
 const todo=checks.filter(c=>!c.ok&&!c.manual), manual=checks.filter(c=>c.manual&&!c.ok);
 console.log(`\n${checks.length-todo.length-manual.length} ok · ${todo.length} to fix${flag('--apply')?'':' (--apply)'} · ${manual.length} manual`);

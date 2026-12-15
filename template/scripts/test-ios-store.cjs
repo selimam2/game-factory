@@ -17,7 +17,8 @@ if (!mode) {
   console.log('StoreKit 2 adapter simulations passed (purchase + restore)');
   process.exit(0);
 }
-const sku = 'remove_ads';
+const sku = (require('fs').readFileSync(require('path').join(__dirname,'..','www','src','monetization.config.js'),'utf8')
+  .match(/removeAdsProductId:\s*'([^']+)'/)||[])[1] || 'remove_ads';
 setTimeout(()=>process.exit(2), 15000);
 
 // Fake PurchasePlugin. Mirrors PurchasePlugin.swift: init() and restore() report every current

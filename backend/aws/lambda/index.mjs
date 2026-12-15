@@ -5,7 +5,8 @@
 //
 // Env:
 //   TABLE_NAME      DynamoDB table (see ../terraform)
-//   GAME_APPS       JSON {"<gameId>": {...}}: games that may post scores (and get archived)
+//   GAME_APPS       JSON {"<gameId>": {ios, android, boards?}}: games that may post scores (and get archived);
+//                   boards (optional) lists the board names a game may post to ('daily:' = every daily board)
 //   ARCHIVE_BUCKET  S3 bucket for archived daily boards (archiving is skipped when unset)
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { createAccounts } from './core.mjs';
@@ -17,6 +18,7 @@ function init() {
   return createAccounts({
     store: dynamoStore(process.env.TABLE_NAME),
     games: Object.keys(gameApps), // scores only for configured games
+    boards: Object.fromEntries(Object.entries(gameApps).map(([g, a]) => [g, a && a.boards])), // optional allowlists
   });
 }
 

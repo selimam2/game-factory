@@ -11,8 +11,8 @@ variable "name" {
 }
 
 variable "game_apps" {
-  description = "Store app ids per game id (the gameId in each game's www/src/accounts.config.js). Add an entry per published game."
-  type        = map(object({ ios = optional(string), android = optional(string) }))
+  description = "Store app ids per game id (the gameId in each game's www/src/accounts.config.js), plus an optional boards allowlist (exact names, or prefixes ending in ':' such as \"daily:\"). Add an entry per published game."
+  type        = map(object({ ios = optional(string), android = optional(string), boards = optional(list(string)) }))
   default = {
     "one-thumb-runner-a-d68f" = {
       ios     = "com.samielimam.gimflip" # permanent App Store bundle id (the typo is real; do not change)
@@ -21,6 +21,7 @@ variable "game_apps" {
     "rouge-like-game-ala-bed4" = { # Solar Rift
       ios     = "com.samielimam.solarrift"
       android = "com.factorygames.rougelikegamealabed4"
+      boards  = ["score", "kills", "suns", "scrap"] # only these boards take scores
     }
   }
 }

@@ -62,12 +62,12 @@ export function memoryStore({ lag }) {
 }
 
 // impl: 'lambda' (core on the in-memory DynamoDB stand-in) or 'dev' (lib/accounts-dev.js, used by previews).
-function backend(lag, impl, clock, games) {
+function backend(lag, impl, clock, games, boards = {}) {
   const store = memoryStore({ lag });
   const devDir = impl === 'dev' ? mkdtempSync(join(tmpdir(), 'acct-dev-')) : null;
   const A = impl === 'dev'
-    ? createDevAccounts(join(devDir, 'acc.json'), { clock, games })
-    : createAccounts({ store, games, clock, log: { warn() {}, error() {} } });
+    ? createDevAccounts(join(devDir, 'acc.json'), { clock, games, boards })
+    : createAccounts({ store, games, boards, clock, log: { warn() {}, error() {} } });
   const call = async (tok, m, p, b) => { const r = await A.handle(m, p, tok ? { authorization: 'Bearer ' + tok } : {}, b); store.settle(); return r; };
   const phone = async () => { const r = await call(null, 'POST', '/devices', { platform: 'ios', name: 'iPhone' }); assert.equal(r.status, 200); return r.body; };
   return { A, store, call, phone, tag: ' [' + impl + (lag ? ', lagging index' : '') + ']', cleanup: () => devDir && rmSync(devDir, { recursive: true, force: true }) };
@@ -259,12 +259,29 @@ async function archive(lag, impl) {
   cleanup();
 }
 
+// game_apps.<game>.boards: a game with an allowlist only takes scores on those boards; others are unchanged.
+async function allowlist(lag, impl) {
+  const { call, phone, tag, cleanup } = backend(lag, impl, () => Date.parse('2026-12-20T15:00:00Z'), ['rift', 'g'],
+    { rift: ['score', 'kills', 'suns', 'scrap'], g: null, d: ['daily:'] });
+  const t = (await phone()).deviceToken;
+  const post = (gameId, board, score) => call(t, 'POST', '/scores', { gameId, board, score });
+  for (const b of ['score', 'kills', 'suns', 'scrap']) assert.equal((await post('rift', b, 5)).status, 200, b);
+  ok('a game with a board allowlist takes scores on its boards' + tag);
+  let r = await post('rift', 'endless', 5);
+  assert.equal(r.status, 400); assert.equal(r.body.code, 'unknown_board');
+  assert.equal((await post('rift', 'daily:2026-12-20', 5)).status, 400);
+  ok('and refuses any other board name' + tag);
+  assert.equal((await post('g', 'anything', 5)).status, 200); ok('a game without an allowlist takes any valid board' + tag);
+  cleanup();
+}
+
 console.log('Accounts backend (leaderboard identities)');
 for (const impl of ['lambda', 'dev']) {
   for (const lag of impl === 'dev' ? [false] : [false, true]) {
     await identities(lag, impl);
     await leaderboards(lag, impl);
     await archive(lag, impl);
+    await allowlist(lag, impl);
   }
 }
 console.log('Lambda accounts checks passed');

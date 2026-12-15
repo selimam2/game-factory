@@ -62,6 +62,14 @@ export function isCurrent(board, nowMs) {
 }
 // Daily boards are one attempt per day: the first score stands. Other boards keep the best.
 export const firstWins = (board) => board.startsWith('daily:');
+/**
+ * Optional per-game board allowlist (game_apps.<game>.boards): exact names, or prefixes ending in ':'
+ * ('daily:' allows every daily board). Unset or null allows any valid board name.
+ */
+export function boardAllowed(allowed, board) {
+  if (!Array.isArray(allowed)) return true;
+  return allowed.some((b) => (b.endsWith(':') ? board.startsWith(b) : board === b));
+}
 /** When a score was achieved, UTC ISO. Phones may report it for scores queued offline: up to 48 h ago. */
 export function achievedAt(value, nowMs) {
   const t = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
@@ -116,7 +124,7 @@ async function checkPw(pw, stored) {
  *               below: the n closest lower scores (highest first)}.
  * @param opts   {games: gameIds accepted for scores and archived (null = any, none archived), clock: () => ms}
  */
-export function createAccounts({ store, games = null, clock = Date.now, log = console }) {
+export function createAccounts({ store, games = null, boards = {}, clock = Date.now, log = console }) {
   async function newAccount() {
     const a = { pk: 'ACC#' + newId('acc'), kind: 'temp', email: null, name: guestName(), createdAt: now() };
     a.id = a.pk.slice(4);
@@ -293,6 +301,7 @@ export function createAccounts({ store, games = null, clock = Date.now, log = co
       const { gameId, board, score } = body;
       if (typeof gameId !== 'string' || !/^[\w-]{1,64}$/.test(gameId) || (games && !games.includes(gameId))) throw new HttpError(400, 'unknown game', 'unknown_game');
       checkBoard(board, clock(), true);
+      if (!boardAllowed(boards[gameId], board)) throw new HttpError(400, 'unknown board', 'unknown_board');
       if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) throw new HttpError(400, 'invalid score', 'bad_request');
       await ensureName(acc);
       // No input at all (an app opened and left to crash, e.g. an automated launch): accepted, never ranked.

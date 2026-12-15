@@ -24,6 +24,13 @@ definitions:
         const id = store.iosBundleId || cfg.appId;
         if (!/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/.test(id)) throw Error('Invalid iOS bundle ID');
         cfg.appId = id;
+        if (process.env.FACTORY_DEMO_ADS === '1') {
+          // Unsigned simulator and sideload builds never request live ads (AdMob policy: no live ads on test devices).
+          const demo = { appId: 'ca-app-pub-3940256099942544~1458002511',
+            banner: 'ca-app-pub-3940256099942544/2934735716', interstitial: 'ca-app-pub-3940256099942544/4411468910' };
+          cfg.plugins = cfg.plugins || {}; cfg.plugins.AdMob = { ...(cfg.plugins.AdMob || {}), appIdIos: demo.appId };
+          fs.appendFileSync('www/src/monetization.config.js', '\nwindow.MONETIZATION_CONFIG.admob.ios = ' + JSON.stringify(demo) + ';\n');
+        }
         fs.writeFileSync(file,JSON.stringify(cfg,null,2));
         const ads = cfg.plugins?.AdMob?.appIdIos || '';
         if (/[\r\n]/.test(ads)) throw Error('Invalid iOS AdMob identifier');
@@ -198,6 +205,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
+      vars:
+        FACTORY_DEMO_ADS: "1"
       node: 22
       xcode: "27.1"
       cocoapods: default
@@ -251,6 +260,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
+      vars:
+        FACTORY_DEMO_ADS: "1"
       node: 22
       xcode: "27.1"
       cocoapods: default

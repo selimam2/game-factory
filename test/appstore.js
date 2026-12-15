@@ -60,6 +60,10 @@ async function request(url,o){
   if(p==='/v1/appStoreVersions/v1/build') return new Response('{}',{status:404});
   if(p==='/v1/builds') return page([res('builds','build7',{version:'7'})]);
   if(p==='/v1/appStoreVersions/v1/relationships/build'){ assert.equal(body.data.id,'build7'); return new Response(null,{status:204}); }
+  if(p==='/v1/apps/app1/betaGroups') return page([]);
+  if(p==='/v1/betaGroups'){ assert.equal(body.data.attributes.isInternalGroup,true); assert.equal(body.data.attributes.hasAccessToAllBuilds,true); return Response.json({data:res('betaGroups','g1',body.data.attributes)},{status:201}); }
+  if(p==='/v1/users') return page([res('users','u1',{username:'dev@studio.test',firstName:'A',lastName:'B'})]);
+  if(p==='/v1/betaTesters'){ assert.equal(body.data.attributes.email,'dev@studio.test'); assert.equal(body.data.relationships.betaGroups.data[0].id,'g1'); return Response.json({data:res('betaTesters','t1')},{status:201}); }
   if(p==='/v1/apps/app1/inAppPurchasesV2') return page([]);
   if(p==='/v2/inAppPurchases'){ assert.equal(body.data.attributes.inAppPurchaseType,'NON_CONSUMABLE'); assert.equal(body.data.attributes.productId,'remove_ads'); return Response.json({data:res('inAppPurchases','iap1',body.data.attributes)},{status:201}); }
   if(p==='/v2/inAppPurchases/iap1/inAppPurchaseLocalizations') return page([]);
@@ -92,7 +96,7 @@ assert.deepEqual(failed,[],JSON.stringify(failed));
 for(const w of ['PATCH /v1/apps/app1','PATCH /v1/appInfoLocalizations/il','PATCH /v1/appInfos/i1','PATCH /v1/ageRatingDeclarations/age',
   'POST /v1/appPriceSchedules','POST /v2/appAvailabilities','PATCH /v1/appStoreVersions/v1','PATCH /v1/appStoreVersionLocalizations/vl',
   'POST /v1/appStoreReviewDetails','PATCH /v1/appStoreVersions/v1/relationships/build','POST /v2/inAppPurchases',
-  'POST /v1/inAppPurchaseLocalizations','POST /v1/inAppPurchasePriceSchedules','POST /v1/inAppPurchaseAvailabilities'])
+  'POST /v1/inAppPurchaseLocalizations','POST /v1/betaGroups','POST /v1/betaTesters','POST /v1/inAppPurchasePriceSchedules','POST /v1/inAppPurchaseAvailabilities'])
   assert.ok(db.writes.includes(w),'missing '+w);
 assert.equal(db.writes.filter(w=>w==='POST /v1/appScreenshotSets').length,2);
 assert.equal(db.uploads,4);

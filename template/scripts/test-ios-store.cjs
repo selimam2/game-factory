@@ -8,7 +8,7 @@ const {execFileSync} = require('node:child_process');
 
 const PURCHASE = ['available', 'missing', 'restricted', 'retry'];
 const RESTORE = ['restore-owned', 'restore-none', 'restore-unlisted', 'restore-timeout', 'restore-restricted',
-  'restart-refund', 'purchase-sk2', 'accounts-ignored'];
+  'restart-refund', 'purchase-sk2', 'accounts-ignored', 'purchase-cancel', 'purchase-error', 'sandbox-ads', 'production-ads'];
 const mode = process.argv[2];
 if (!mode) {
   for (const name of [...PURCHASE, ...RESTORE]) {
@@ -36,7 +36,7 @@ function storeKit(o) {
     getStorefront: async () => ({countryCode:'CAN'}),
     canMakePayments: async () => ({canMakePayments:o.canPay !== false}),
     loadReceipts: async () => ({receipt:null}),
-    refreshReceipts: async () => ({receipt:null}),
+    refreshReceipts: async () => ({receipt:o.env ? {bundleIdentifier:'b', appVersion:'1', environment:o.env} : null}),
     finish: async ({transactionId}) => emit('transactionUpdated', {state:'PaymentTransactionStateFinished', transactionIdentifier:transactionId, productId:sku}),
     async load({productIds}) {
       plugin.loads++;
@@ -44,6 +44,9 @@ function storeKit(o) {
       return {validProducts:[{id:sku, title:'Remove Ads', description:'Once', price:'$0.99', priceMicros:990000, currency:'CAD'}], invalidProductIds:[]};
     },
     async purchase({productId}) {
+      // Mirrors PurchasePlugin.swift: cancel emits Failed (6777006) and resolves; a StoreKit error rejects.
+      if (o.buy === 'cancel') { emit('transactionUpdated', {state:'PaymentTransactionStateFailed', errorCode:6777006, errorText:'Payment cancelled', productId, transactionIdentifier:''}); return; }
+      if (o.buy === 'error') throw new Error('Purchase failed: Unable to Complete Request');
       emit('transactionUpdated', {state:'PaymentTransactionStatePurchased', transactionIdentifier:'2002', productId, quantity:1, transactionDate:String(Date.now())});
     },
     restore() {
@@ -58,7 +61,7 @@ function storeKit(o) {
 }
 
 // Boots the game's scripts in a fresh context, like an app launch. `storage` survives restarts.
-function launch({plugin, storage = new Map(), fast = false, fetch}) {
+function launch({plugin, storage = new Map(), fast = false, fetch, admob}) {
   const timers = fast ? (fn, ms, ...a) => setTimeout(fn, ms >= 1000 ? ms / 100 : ms, ...a) : setTimeout;
   const env = {
     console:{log(){}, info(){}, debug(){}, warn(){}, error:console.error}, setTimeout:timers, clearTimeout, setInterval, clearInterval,
@@ -66,7 +69,7 @@ function launch({plugin, storage = new Map(), fast = false, fetch}) {
     addEventListener(){}, atob,
     document:{addEventListener(){}, documentElement:{classList:{toggle(){}}, style:{setProperty(){}}}},
     localStorage:{getItem:(k) => storage.has(k) ? storage.get(k) : null, setItem:(k, v) => storage.set(k, String(v))},
-    Capacitor:{isNativePlatform:()=>true, getPlatform:()=>'ios', Plugins:{PurchasePlugin:plugin}},
+    Capacitor:{isNativePlatform:()=>true, getPlatform:()=>'ios', Plugins:{PurchasePlugin:plugin, ...(admob ? {AdMob:admob} : {})}},
   };
   if (fetch) {
     env.fetch = fetch;
@@ -83,6 +86,8 @@ function launch({plugin, storage = new Map(), fast = false, fetch}) {
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (m) => console.log('  ✓ ' + mode + ': ' + m);
+// The Remove Ads button's text after a failed purchase.
+const purchaseIssue = (env) => env.Monetization.purchaseMessage();
 
 async function restore() {
   const m = (env) => env.Monetization;
@@ -134,6 +139,32 @@ async function restore() {
     assert.equal(m(refunded).adsEnabled(), true); ok('a refund (no entitlement at launch) brings ads back');
     return;
   }
+  if (mode === 'purchase-cancel' || mode === 'purchase-error') {
+    const env = launch({plugin:storeKit({buy:mode.slice(9)})});
+    const bought = await m(env).purchaseRemoveAds();
+    assert.equal(bought, false); assert.equal(m(env).adsEnabled(), true);
+    const text = mode === 'purchase-cancel' ? 'Purchase cancelled' : 'Unable to Complete Request · retry';
+    assert.equal(purchaseIssue(env), text); ok('the button says what StoreKit answered: ' + text);
+    return;
+  }
+  if (mode === 'sandbox-ads' || mode === 'production-ads') {
+    // TestFlight / App Review (StoreKit sandbox) show Google's test units; App Store installs the live ones.
+    const shown = [];
+    const admob = {
+      addListener: async () => ({remove() {}}),
+      requestConsentInfo: async () => ({status:'NOT_REQUIRED', canRequestAds:true, isConsentFormAvailable:false}),
+      trackingAuthorizationStatus: async () => ({status:'denied'}), requestTrackingAuthorization: async () => ({}),
+      initialize: async (o) => { admob.testing = o.initializeForTesting; },
+      showBanner: async (o) => { shown.push(o.adId); }, hideBanner: async () => {}, removeBanner: async () => {},
+    };
+    const env = launch({plugin:storeKit({env:mode === 'sandbox-ads' ? 'Sandbox' : 'Production'}), admob});
+    m(env).showBanner();
+    await wait(300);
+    const live = env.MONETIZATION_CONFIG.admob.ios.banner;
+    if (mode === 'sandbox-ads') { assert.deepEqual(shown, ['ca-app-pub-3940256099942544/2934735716']); assert.equal(admob.testing, true); ok('sandbox builds show Google test ads'); }
+    else { assert.deepEqual(shown, [live]); assert.equal(admob.testing, false); ok('App Store installs show the live banner'); }
+    return;
+  }
   if (mode === 'purchase-sk2' || mode === 'accounts-ignored') {
     // accounts-ignored: a leaderboard backend is configured; purchases and restores never call it.
     const calls = [];
@@ -175,7 +206,8 @@ if (RESTORE.includes(mode)) {
       return {validProducts:[product], invalidProductIds:[]};
     },
     async purchase({productId}) {
-      const expected = (mode === 'available' && loads === 1) || (mode === 'retry' && loads === 2);
+      // store.js loads once (twice on retry), then the purchase loads again before buying.
+      const expected = (mode === 'available' && loads === 2) || (mode === 'retry' && loads === 3);
       process.exit(expected && productId === sku ? 0 : 1);
     }
   };

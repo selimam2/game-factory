@@ -151,7 +151,37 @@
   // ---------------------------------------------------------------- native
   var native = (function () {
     var ids = (C.admob || {})[PLATFORM] || {};
+    // Google's demo ad units. TestFlight and App Review run in Apple's sandbox, where live AdMob units
+    // serve nothing until the app is on the App Store (and must not be clicked by the developer),
+    // so sandbox builds show test ads instead. App Store installs keep the live units.
+    var TEST_IDS = { ios: { banner: 'ca-app-pub-3940256099942544/2934735716', interstitial: 'ca-app-pub-3940256099942544/4411468910' } };
     var AdMob = cap && cap.Plugins && cap.Plugins.AdMob;
+    var testAds = false;
+    // iOS: "Sandbox" (TestFlight, App Review), "Production" (App Store) or "Xcode", from StoreKit's
+    // AppTransaction (codemagic.yaml adds it to PurchasePlugin.refreshReceipts). '' when unknown.
+    function appEnvironment() {
+      var plugin = PLATFORM === 'ios' && cap.Plugins && cap.Plugins.PurchasePlugin;
+      if (!plugin || !plugin.refreshReceipts) return Promise.resolve('');
+      return bounded(Promise.resolve().then(function () { return plugin.refreshReceipts(); })
+        .then(function (r) { return String((r && r.receipt && r.receipt.environment) || ''); }, function () { return ''; }), 5000, '');
+    }
+    var bannerEvents = false;
+    function watchBanner() {
+      if (bannerEvents || !AdMob || !AdMob.addListener) return;
+      bannerEvents = true;
+      try {
+        // A banner that finishes loading after Remove Ads (or after the game hid it) must not appear.
+        AdMob.addListener('bannerAdLoaded', function () {
+          if (removed || !bannerWanted) AdMob.hideBanner().catch(function () {});
+        });
+        // Reserve exactly the banner's height; nothing when no ad was served.
+        AdMob.addListener('bannerAdSizeChanged', function (s) {
+          var h = s && s.height > 0 && !removed && bannerWanted ? Math.ceil(s.height) : 0;
+          document.documentElement.style.setProperty('--mz-banner-h', h + 'px');
+        });
+        AdMob.addListener('bannerAdFailedToLoad', function (e) { console.warn('[mz] banner not served', e && e.message); });
+      } catch (e) {}
+    }
     var storeReady = null;
     var pendingPurchase = null, canShow = false, privacyRequired = false;
     function settlePurchase(ok) {
@@ -188,8 +218,13 @@
           info = await AdMob.showConsentForm();
         privacyRequired = info.privacyOptionsRequirementStatus === 'REQUIRED';
         if (info.canRequestAds === true) {
+          if (PLATFORM === 'ios' && C.sandboxTestAds !== false && TEST_IDS.ios && !testAds) {
+            var env = await appEnvironment();
+            if (env === 'Sandbox' || env === 'Xcode') { testAds = true; ids = TEST_IDS.ios; }
+          }
           await trackingPermission(); // Apple's prompt once, after Google's consent and before any ad request
-          await AdMob.initialize({ initializeForTesting: false });
+          await AdMob.initialize({ initializeForTesting: testAds });
+          watchBanner();
           canShow = true;
         }
       } catch (e) { console.warn('[ads] Consent unavailable, ads paused'); }
@@ -259,6 +294,52 @@
       if (refresh) await refresh;
       return lookup();
     }
+    // iOS: buy through the StoreKit 2 plugin directly and decide from its own events, so the
+    // button can say what StoreKit answered. store.js still sees the transaction and finishes it;
+    // its generic errors (any store.error) no longer cancel this purchase.
+    function storeKitError(e) {
+      var m = String((e && (e.message || e.errorMessage)) || e || '').replace(/^Purchase failed:\s*/i, '').trim();
+      if (!m || m === '[object Object]') return 'Purchase failed · retry';
+      return (m.length > 38 ? m.slice(0, 37) + '…' : m) + ' · retry';
+    }
+    function nativePurchase(plugin) {
+      return new Promise(function (resolve) {
+        if (pendingPurchase) return resolve(false);
+        var handle = null, settled = false, timer;
+        function done(ok, issue) {
+          if (settled) return;
+          settled = true; clearTimeout(timer); pendingPurchase = null;
+          if (handle && handle.remove) { try { handle.remove(); } catch (e) {} }
+          if (!ok) purchaseIssue = issue || 'Purchase failed · retry';
+          resolve(!!ok);
+        }
+        timer = setTimeout(function () { done(false, 'Store timed out · retry'); }, 180000);
+        pendingPurchase = function (ok) { if (ok) done(true); };
+        Promise.resolve().then(function () {
+          return plugin.addListener('transactionUpdated', function (d) {
+            if (!d || d.productId !== C.removeAdsProductId) return;
+            if ((d.state === 'PaymentTransactionStatePurchased' || d.state === 'PaymentTransactionStateRestored') && d.transactionIdentifier) {
+              setLocal(true); done(true);
+            } else if (d.state === 'PaymentTransactionStateFailed') {
+              done(false, d.errorCode === 6777006 ? 'Purchase cancelled' : storeKitError(d.errorText));
+            } else if (d.state === 'PaymentTransactionStateDeferred') {
+              done(false, 'Waiting for approval');
+            }
+          });
+        }).then(function (h) {
+          handle = h;
+          if (settled && h && h.remove) h.remove();
+          // The plugin buys products it has loaded; store.js loaded it, loading again is harmless.
+          return Promise.resolve(plugin.load ? plugin.load({ productIds: [C.removeAdsProductId] }) : null).catch(function () {});
+        }).then(function () {
+          if (settled) return;
+          return plugin.purchase({ productId: C.removeAdsProductId, quantity: 1 });
+        }).catch(function (e) {
+          console.warn('[mz] StoreKit purchase', e && e.message);
+          done(false, storeKitError(e));
+        });
+      });
+    }
     function initStore() {
       if (storeReady) return bounded(storeReady, 10000);
       storeReady = new Promise(function (resolve) {
@@ -283,13 +364,13 @@
             .finished(function () {
               if (store.owned(C.removeAdsProductId)) setLocal(true);
               sync();
-              if (owned() && pendingPurchase) { pendingPurchase(true); pendingPurchase = null; }
+              if (owned() && pendingPurchase) pendingPurchase(true);
             })
             .receiptUpdated(function () { if (store.owned(C.removeAdsProductId)) setLocal(true); });
           watchEntitlements(); // before initialize(): StoreKit reports entitlements during init
           store.error(function (e) {
             console.warn('[mz] store error', e && e.message);
-            if (pendingPurchase) { pendingPurchase(false); pendingPurchase = null; }
+            if (pendingPurchase) pendingPurchase(false); // each purchase clears pendingPurchase itself when it settles
           });
           store.initialize([platform]).then(function (errors) {
             var error = errors && errors[0];
@@ -352,6 +433,7 @@
           var offer = await availableOffer(store);
           if (removed) return true;
           if (!offer) { purchaseIssue = (storeProblem || 'Item unavailable') + ' · retry'; return false; }
+          if (storeKit()) return nativePurchase(storeKit());
           return new Promise(function (resolve) {
             if (pendingPurchase) return resolve(false);
             var done = function (ok) {
@@ -457,6 +539,8 @@
           return has;
         });
     },
+    /** Why the last Remove Ads purchase did not complete, on phones ('' when unknown). */
+    purchaseMessage: function () { return adapter.purchaseIssue ? adapter.purchaseIssue() : ''; },
     /** Short text for the last restore's outcome ('' before any restore). */
     restoreMessage: function () { return RESTORE_TEXT[restoreOutcome] || ''; },
     /** Account button for the menu (leaderboard name: sign up / log in). No-op without a backend. */
@@ -506,7 +590,7 @@
         return function (e) {
           e.stopPropagation(); button.disabled = true;
           fn().then(function (ok) {
-            if (IS_NATIVE && !ok) button.textContent = button === buy ? (native.purchaseIssue() || 'Purchase incomplete · retry') : 'No purchase found · retry';
+            if (IS_NATIVE && !ok) button.textContent = button === buy ? (api.purchaseMessage() || 'Purchase incomplete · retry') : 'No purchase found · retry';
           }).catch(function () { button.textContent = 'Unable to connect · retry'; })
             .finally(function () { button.disabled = removed; });
         };

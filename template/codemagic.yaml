@@ -64,6 +64,44 @@ definitions:
         });
         if (!html.includes('src/ios-store.js')) fs.writeFileSync(index, html.replace(anchor, scripts.join('\n') + '\n' + anchor));
         NODE
+        # Patch the StoreKit 2 plugin (13.20.1): buy with purchase(confirmIn:) on the app's own window scene
+        # (the app uses a UIKit scene lifecycle; plain purchase(options:) can fail to find where to show
+        # Apple's sheet), and report the app's StoreKit environment so sandbox builds use test ads.
+        node <<'NODE'
+        const fs = require('node:fs');
+        const file = 'node_modules/capacitor-plugin-cdv-purchase/ios/Sources/PurchasePlugin/PurchasePlugin.swift';
+        let src = fs.readFileSync(file, 'utf8');
+        const L = (...lines) => lines.join('\n');
+        const edits = [
+          ['let result = try await product.purchase(options: options)', L(
+            'let result: Product.PurchaseResult',
+            '                if #available(iOS 17.0, *), let scene = await self.purchaseScene() {',
+            '                    result = try await product.purchase(confirmIn: scene, options: options)',
+            '                } else {',
+            '                    result = try await product.purchase(options: options)',
+            '                }')],
+          ['"appVersion": transaction.appVersion,', L(
+            '"appVersion": transaction.appVersion,',
+            '                        "environment": transaction.environment.rawValue,')],
+          ['    // MARK: - Helpers\n', L(
+            '    // MARK: - Helpers',
+            '',
+            '    /// The window scene that shows the Capacitor web view (where Apple\'s purchase sheet belongs).',
+            '    @MainActor',
+            '    private func purchaseScene() -> UIWindowScene? {',
+            '        if let scene = bridge?.viewController?.view.window?.windowScene { return scene }',
+            '        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }',
+            '            .first { $0.activationState == .foregroundActive }',
+            '    }',
+            '')],
+        ];
+        for (const [from, to] of edits) {
+          if (src.split(from).length !== 2) throw Error('PurchasePlugin.swift changed, patch not applied: ' + from.trim());
+          src = src.replace(from, to);
+        }
+        fs.writeFileSync(file, src);
+        console.log('Patched PurchasePlugin.swift (purchase confirmIn scene, AppTransaction environment)');
+        NODE
         node scripts/test-ios-store.cjs
         [ -d ios ] || npx cap add ios
         sdk=$(xcrun --sdk iphoneos --show-sdk-version)

@@ -1,0 +1,79 @@
+# Setup and operation
+
+How to run the factory, what each job does, and how to configure it. For an overview, see the [README](../README.md).
+
+## Run it
+```
+npm install
+npm start                # → http://localhost:4321
+```
+Requires Node 20+, Git, Google Chrome (or Edge), and the selected agent CLI.
+The **Agent** selector defaults to Codex. Sign in with ChatGPT using `codex login`.
+The factory checks the login and uses the Codex workspace-write sandbox. Set
+`CODEX_BIN` if the executable is outside PATH. Claude Code uses the existing Claude login.
+The setting persists across restarts and applies to new jobs, Resume and Request changes.
+Running and queued jobs keep their selected provider.
+After a limit or crash, select an agent and **Resume** to retain finished stages.
+After Discard or Reject, **Retry** starts from main on a fresh branch in the same game.
+The previous log stays available. Repeat clicks open the same retry. There is no automatic fallback.
+Codex input includes cached tokens. Token counts are not a measure of remaining plan quota.
+
+## How it works
+- **New game**: the template (`template/`) is copied to `games/<slug>/` as its own git repo. The job runs on
+  branch `job-<id>` in a git worktree (`work/<id>/`). Stages:
+  1. **Designer** writes `docs/design.md`: core loop, touch controls, tuning numbers, juice, monetization placement, acceptance criteria and store listing.
+  2. **Engineer** implements it in `www/` (vanilla JS canvas, no build step, offline).
+  3. **Playtest** (`lib/playtest.js`) opens the game as a 390×844 touch phone, plays blind, takes screenshots and
+     checks the hard contracts: no errors, no overflow, Play button, `__factory.getState()`, Remove Ads buy, persist,
+     restore, no ads after purchase.
+  4. **QA/Fixer** reads the report, looks at the screenshots, reviews the code against the spec and fixes it. It repeats until green or for 3 rounds.
+  5. New games auto-merge to `main` when green; otherwise they wait for you.
+- **Feature**: same pipeline on a branch of an existing game. You play the branch in the dashboard's phone preview,
+  then **Accept** (merge), **Request changes** (sends your notes back through build + QA) or **Reject**.
+- **Package Android**: `npm install` + `npx cap add/sync android` + `gradlew assembleDebug` produces
+  `games/<slug>/android/app/build/outputs/apk/debug/app-debug.apk`. It needs the Android SDK (`ANDROID_HOME`) and JDK 17–21.
+  The JDK is taken from `javaHome` in config.json, else a `jdk*` folder next to the SDK, else `JAVA_HOME`.
+  Install it on a phone: enable USB debugging, then `adb install -r app-debug.apk`.
+- **iOS (Codemagic)**: there's no Mac locally, so builds run on Codemagic's cloud Macs (500 free M2 minutes a month, then about $0.095/min).
+  Each game has `codemagic.yaml` with `ios-check` (unsigned simulator build) and `ios-testflight` (signed, uploaded to TestFlight).
+  The game's iOS panel pushes `main` to the game's git remote, starts the workflow over the Codemagic API, follows it and
+  downloads the artifacts to `games/<slug>/builds/<buildId>/`. One-time Apple/Codemagic setup: the game's `docs/PUBLISHING.md`.
+  The API token is stored in `data/secrets.json` (gitignored), or set `CM_API_TOKEN`.
+
+## Money
+- `template/www/src/monetization.js`: banner on menus, frequency-capped interstitials on game over, and a $0.99 non-consumable
+  `remove_ads`, through AdMob (`@capacitor-community/admob`) and store billing (`cordova-plugin-purchase`) in the app,
+  simulated in the browser preview.
+- Remove Ads belongs to the player's App Store / Google Play account. The app asks the store on the phone; the backend does not store or verify purchases.
+- `template/www/src/accounts.js` + `backend/`: accounts are **leaderboard identities**. Each phone starts with a guest account, and
+  registering keeps its scores. Logging in on another phone merges the guest's scores.
+  See [backend/README.md](../backend/README.md).
+- Each game has `docs/PUBLISHING.md`: the checklist to get from test ads to real money on Play/App Store.
+
+## Config (`config.json`, optional)
+```json
+{ "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true,
+  "androidHome": null, "javaHome": null, "gradleHome": null }
+```
+Set `codexModel` for Codex or `model` for Claude. Leave these unset to use CLI defaults.
+
+## Layout
+```
+server.js            dashboard + API + previews + dev accounts API
+lib/factory.js       jobs, queue, pipeline, git worktrees, Android packaging
+lib/claude.js        runs `claude -p` agents, streams their progress
+lib/playtest.js      phone playtest (playwright-core + your Chrome)
+lib/accounts-dev.js  local copy of the accounts API
+prompts/             designer / builder / QA prompts
+template/            the mobile game starter every game is built from
+backend/aws/         production accounts backend (Lambda + DynamoDB, Terraform)
+games/ work/ data/   generated (gitignored)
+```
+
+`npm test` runs the accounts model tests, a full phone playtest of the template and an offline iOS/Codemagic job test (fake API + local git remote). It needs no agents and no network.
+
+`test/ios-store.js` skips its StoreKit simulations unless the purchase plugin is installed. To run them:
+```
+npm install --no-save capacitor-plugin-cdv-purchase@13.20.1
+node test/ios-store.js
+```

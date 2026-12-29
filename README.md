@@ -1,103 +1,99 @@
-# 🏭 Game Factory
+# Game Factory
 
-An agentic software factory for **mobile games**. Type a game idea, or a feature for an existing
-game, and a team of Codex or Claude Code agents designs it, builds it, playtests it on a virtual phone,
-fixes what they find and hands you something playable. Every game ships with ads plus a
-**$0.99 "Remove Ads"** in-app purchase, tied to a player account that works across phones.
+Game Factory turns a one-line idea into a playable mobile game: AI agents design it, build it, test it on a simulated phone and fix what they find. It also handles much of the release work, including iOS cloud builds, App Store listings and a shared leaderboard backend on AWS.
 
-```
-idea ─► Designer ─► Engineer ─► 📱 Playtest ─► QA/Fixer ─┐ (up to 3 rounds)
-              docs/design.md      www/        headless      ▲             │
-                                              Chrome 390×844 └─────────────┘
-                                                               ─► merge (new game) / your review (feature)
+```mermaid
+flowchart LR
+    idea([Idea or feature request]) --> D[Designer agent]
+    D -- "design doc / feature spec" --> E[Engineer agent]
+    E -- "code, committed to a branch" --> P[Automated playtest<br/>headless Chrome, 390×844 touch]
+    P -- "report.json + screenshots" --> Q[QA / fixer agent]
+    Q -- "FIXED: test again, up to 3 QA rounds" --> P
+    Q -- "PASS or FAIL" --> G{Gate}
+    G -- "new game, all green" --> M[Merge to main]
+    G -- "feature, or not green" --> H[Human review]
+    H -- accept --> M
+    H -- "request changes" --> E
 ```
 
-## Run it
-```
-npm install
-npm start                # → http://localhost:4321
-```
-Requires Node 20+, Git, Google Chrome (or Edge), and the selected agent CLI.
-The **Agent** selector defaults to Codex. Sign in with ChatGPT using `codex login`.
-The factory checks the login and uses the Codex workspace-write sandbox. Set
-`CODEX_BIN` if the executable is outside PATH. Claude Code uses the existing Claude login.
-The setting persists across restarts and applies to new jobs, Resume and Request changes.
-Running and queued jobs keep their selected provider.
-After a limit or crash, select an agent and **Resume** to retain finished stages.
-After Discard or Reject, **Retry** starts from main on a fresh branch in the same game.
-The previous log stays available. Repeat clicks open the same retry. There is no automatic fallback.
-Codex input includes cached tokens. Token counts are not a measure of remaining plan quota.
+## Games made with it
 
+| Game | What it is | |
+|---|---|---|
+| **Glimflip** | One-tap wall-switching climber with an endless mode and a daily challenge | [App Store](https://apps.apple.com/us/app/glimflip/id6846628209) |
+| **Solar Rift** | One-thumb space survival game with six ships | [App Store](https://apps.apple.com/us/app/solar-rift/id6847380189) |
+
+## Who wrote what
+
+I designed the pipeline: the stages, the contracts between agents, the pass/fail gate and the release flow. AI agents wrote much of the code in this repository, and most commits carry a `Co-Authored-By: Claude` line. In a pipeline run, the agents also write each game's design doc and code.
 
 ## How it works
-- **New game**: the template (`template/`) is copied to `games/<slug>/` as its own git repo. The job runs on
-  branch `job-<id>` in a git worktree (`work/<id>/`). Stages:
-  1. **Designer** writes `docs/design.md`: core loop, touch controls, tuning numbers, juice, monetization placement, acceptance criteria and store listing.
-  2. **Engineer** implements it in `www/` (vanilla JS canvas, no build step, offline).
-  3. **Playtest** (`lib/playtest.js`) opens the game as a 390×844 touch phone, plays blind, takes screenshots and
-     checks the hard contracts: no errors, no overflow, Play button, `__factory.getState()`, Remove Ads buy, persist,
-     restore, no ads after purchase, account claim stored.
-  4. **QA/Fixer** reads the report, looks at the screenshots, reviews the code against the spec and fixes it. It repeats until green or for 3 rounds.
-  5. New games auto-merge to `main` when green; otherwise they wait for you.
-- **Feature**: same pipeline on a branch of an existing game. You play the branch in the dashboard's phone preview,
-  then **Accept** (merge), **Request changes** (sends your notes back through build + QA) or **Reject**.
-- **Package Android**: `npm install` + `npx cap add/sync android` + `gradlew assembleDebug` produces
-  `games/<slug>/android/app/build/outputs/apk/debug/app-debug.apk`. It needs the Android SDK (`ANDROID_HOME`) and JDK 17–21.
-  The JDK is taken from `javaHome` in config.json, else a `jdk*` folder next to the SDK, else `JAVA_HOME`.
-  Install it on a phone: enable USB debugging, then `adb install -r app-debug.apk`.
-- **iOS (Codemagic)**: there's no Mac locally, so builds run on Codemagic's cloud Macs (500 free M2 minutes a month, then about $0.095/min).
-  Each game has `codemagic.yaml` with `ios-check` (unsigned simulator build) and `ios-testflight` (signed, uploaded to TestFlight).
-  The game's iOS panel pushes `main` to the game's git remote, starts the workflow over the Codemagic API, follows it and
-  downloads the artifacts to `games/<slug>/builds/<buildId>/`. One-time Apple/Codemagic setup: the game's `docs/PUBLISHING.md`.
-  The API token is stored in `data/secrets.json` (gitignored), or set `CM_API_TOKEN`.
 
-## Money
-- `template/www/src/monetization.js`: banner on menus, frequency-capped interstitials on game over, and a $0.99 non-consumable
-  `remove_ads`, through AdMob (`@capacitor-community/admob`) and store billing (`cordova-plugin-purchase`) in the app,
-  simulated in the browser preview.
-- `template/www/src/accounts.js` + `backend/`: purchases are **claims owned by an account**. Each phone starts with a temp account, and
-  registering keeps the claims. Logging in on another phone merges them. Receipts are verified server-side (AWS Lambda).
-  See [backend/README.md](backend/README.md).
-- Each game has `docs/PUBLISHING.md`: the checklist to get from test ads to real money on Play/App Store.
+### Agents hand work over through files and git
 
-## Config (`config.json`, optional)
-```json
-{ "port": 4321, "model": null, "concurrency": 2, "maxQaRounds": 3, "autoMergeNewGames": true,
-  "androidHome": null, "javaHome": null, "gradleHome": null }
+The agents never talk to each other. Each one runs as a separate headless CLI process (Codex or Claude Code), and the orchestrator in [`lib/factory.js`](lib/factory.js) runs them in order.
+
+1. Every job gets its own branch and git worktree, so two jobs can run at once without touching each other's files. Only one job runs per game at a time.
+2. The **designer** writes `docs/design.md`, or a feature spec, with numbered acceptance criteria.
+3. The **engineer** reads that document and the technical contracts in [`template/CLAUDE.md`](template/CLAUDE.md), then writes the game.
+4. The **QA agent** gets the playtest report, the screenshots and the spec. It fixes problems in the code and must end with `VERDICT: PASS`, `FIXED` or `FAIL <reason>`, which the orchestrator parses.
+
+The orchestrator commits after each stage, so every handoff can be inspected in git. The prompts are in [`prompts/`](prompts).
+
+### The playtest decides pass or fail
+
+[`lib/playtest.js`](lib/playtest.js) opens the game in headless Chrome as a 390×844 touch device. It taps and swipes without knowing the rules, and samples the game's state through a small hook every game must expose, `window.__factory.getState()`.
+
+- **Failures block the job.** Examples: a runtime error, sideways overflow, a Play button that doesn't start a run, state that doesn't change during play, or ads that return after buying Remove Ads.
+- **Warnings don't block.** Examples: slow loading, small tap targets, or a run that doesn't end when the player goes idle. The QA agent is told to fix the ones that reflect a real problem.
+
+The playtest passes only with zero failures. If QA changed code, the playtest runs again, so a fix is never accepted on the agent's word. A new game merges automatically only if the last playtest passed and QA didn't report a blocker. Features always wait for a person.
+
+### A job resumes after a crash
+
+Each job's stages and QA rounds are saved to `data/state.json` as they change.
+
+- **The server stops:** on the next start, unfinished jobs go back in the queue. Completed stages are skipped, and the interrupted stage starts again in the same worktree.
+- **An agent hits a usage limit:** the job pauses instead of failing. **Resume** continues it, with the other agent if you switch.
+- **An agent crashes:** the job is marked failed with its finished work kept, and can be resumed.
+
+[`test/recovery.js`](test/recovery.js) covers a usage limit, a restart, a provider switch and a crash during the build. It checks that the design stage isn't run twice.
+
+### Purchases are checked by the store, not by AWS
+
+Each game sells one item, Remove Ads. **The AWS backend does not check purchases.** An earlier version did: a Lambda verified each transaction with Apple or Google and stored it as a claim on the player's account. I replaced that with a simpler rule: the player's App Store or Google Play account is the only proof of ownership.
+
+- On iOS, the app reads StoreKit 2 entitlements at launch and caches the result for offline play. After a refund, the entitlement is gone at the next launch and ads return.
+- The old `POST /claims` endpoint answers `410 Gone`.
+
+The client code is in [`template/www/src/monetization.js`](template/www/src/monetization.js).
+
+### What the AWS backend does
+
+One Lambda and one DynamoDB table, defined in [Terraform](backend/aws/terraform/main.tf), serve accounts and leaderboards for every game.
+
+- Phones start as guests and authenticate with a device token. Only the token's SHA-256 hash is stored, and passwords are hashed with scrypt.
+- Conditional writes keep usernames and emails unique.
+- A daily schedule archives closed leaderboards to S3.
+- The function URL is public, so reserved concurrency limits how much can run at once.
+
+See [backend/README.md](backend/README.md) for the API and data model.
+
+## Known limits
+
+- Leaderboard scores are trusted from the client, so a modified app could submit a false one.
+- The playtest checks that a game works, not that it's fun. That still takes a person.
+- It runs on one machine, with job state in a JSON file rather than a database.
+
+## Run it
+
+You need Node 20+, Git, Chrome or Edge, and a signed-in Codex or Claude Code CLI.
+
 ```
-Set `codexModel` for Codex or `model` for Claude. Leave these unset to use CLI defaults.
-
-## Layout
-```
-server.js            dashboard + API + previews + dev accounts API
-lib/factory.js       jobs, queue, pipeline, git worktrees, Android packaging
-lib/claude.js        runs `claude -p` agents, streams their progress
-lib/playtest.js      phone playtest (playwright-core + your Chrome)
-lib/accounts-dev.js  local copy of the accounts API
-prompts/             designer / builder / QA prompts
-template/            the mobile game starter every game is built from
-backend/aws/         production accounts backend (Lambda + DynamoDB, Terraform)
-games/ work/ data/   generated (gitignored)
+npm install
+npm start      # dashboard at http://localhost:4321
+npm test       # no agents or cloud accounts needed
 ```
 
-`npm test` runs the accounts model tests, a full phone playtest of the template and an offline iOS/Codemagic job test (fake API + local git remote). It needs no agents and no network.
-
-## Release preparation
-
-Choose **Prepare release** inside a merged game. Each run saves an assessment, browser captures, artwork, draft listing and website, and, with the Android toolchain installed, an unsigned release bundle. The assessment records outstanding account and store checks even when packaging succeeds. See [the publishing guide](template/docs/PUBLISHING.md) for signing and TestFlight.
-
-Factory releases use the game repository on disk. Make sure the main checkout contains the exact files you intend to test. Browser tests have their own temporary accounts database. The extended test covers phone and tablet layouts, a simulated visibility change, pause, offline play, three retries, save recovery, optional daily challenges and a one-minute soak. Games with different controls should adapt the selectors in lib/release-qa.js. No real account is required to prepare local candidates.
-
-New games inherit the shared template. Existing games keep their local files. The signing command reads secrets only in the local terminal.
-
-## From merged game to App Store review (what Glimflip needed, scripted)
-
-```
-npm run upgrade-game -- <slug> --listing --site D:\portfolio-site   # older games: current template, store.json, bundle ID, policy pages
-npm run appstore -- <slug> --screenshots                            # capture 6.7" iPhone + 12.9" iPad shots, audit App Store Connect (dry run)
-npm run appstore -- <slug> --apply                                  # register bundle ID / fill the record through the API
-```
-
-- **upgrade-game** works on branch `release-prep` of the game. A shared file (monetization.js, accounts.js, codemagic.yaml, CLAUDE.md…) is replaced only when it equals a past template version in factory git history; an edited one gets `<file>.template-new` beside it. Publisher details, the backend URL and the policy-URL pattern come from a game already set up for release (`--like <slug>`). Placeholder app IDs become `<prefix>.<name>` for iOS (prefix from data/testflight.json). `--listing` has an agent write the store copy into store.json. `--site` writes privacy and support pages into the site repo on branch `game/<name>` and never pushes: merging publishes them. The game's AdMob units and the backend's GAME_APPS entry are printed as to-dos.
-- **appstore** reads store.json, capacitor.config.json and `data/appstore.json` (publisher review contact and age-rating answers; create it once with `npm run appstore -- defaults --from <app id>` from an app you already submitted). It checks and, with `--apply`, sets: bundle ID, content rights, name/subtitle/privacy URL, category, age rating, free price, availability, copyright, description/keywords/URLs, review contact and notes, screenshots, the newest processed build (`--build latest`), a TestFlight internal group with the team's users (so builds are installable), and the Remove Ads purchase (per-game product ID from `removeAdsProductId`, $0.99, all territories, review screenshot). Apple's API cannot create the app record, accept agreements, answer App Privacy or submit; it prints the exact values for those.
-- Recommended order: upgrade-game → AdMob IDs → merge site pages → `appstore --apply` (registers the bundle ID) → create the app record → Build → TestFlight → `appstore --screenshots --apply --build latest` → App Privacy → Submit.
+- [Setup and operation](docs/setup.md): agents, configuration, Android and iOS builds, code layout
+- [Releasing a game](docs/releasing.md): release checks and App Store Connect automation

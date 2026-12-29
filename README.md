@@ -47,7 +47,7 @@ The orchestrator commits after each stage, so every handoff can be inspected in 
 - **Failures block the job.** Examples: a runtime error, sideways overflow, a Play button that doesn't start a run, state that doesn't change during play, or ads that return after buying Remove Ads.
 - **Warnings don't block.** Examples: slow loading, small tap targets, or a run that doesn't end when the player goes idle. The QA agent is told to fix the ones that reflect a real problem.
 
-The playtest passes only with zero failures. If QA changed code, the playtest runs again, so a fix is never accepted on the agent's word. A new game merges automatically only if the last playtest passed and QA didn't report a blocker. Features always wait for a person.
+The playtest passes only with zero failures. When QA reports a fix, the playtest runs again to verify it. A new game merges automatically only if the last playtest passed and QA didn't report a blocker. Features always wait for a person.
 
 ### A job resumes after a crash
 
@@ -57,7 +57,7 @@ Each job's stages and QA rounds are saved to `data/state.json` as they change.
 - **An agent hits a usage limit:** the job pauses instead of failing. **Resume** continues it, with the other agent if you switch.
 - **An agent crashes:** the job is marked failed with its finished work kept, and can be resumed.
 
-[`test/recovery.js`](test/recovery.js) covers a usage limit, a restart, a provider switch and a crash during the build. It checks that the design stage isn't run twice.
+[`test/recovery.js`](test/recovery.js) covers a usage limit, a provider switch and a crash during the build. It checks that the design stage isn't run twice. The automatic re-queue after a server stop has no test yet.
 
 ### Purchases are checked by the store, not by AWS
 
